@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8" standalone="no"?>
 <resources>
+    <string name="firestore_database_id" translatable="false">ai-studio-android-voicepil-06d7042f-0798-4893-a1eb-a327aae6f5d7</string>
     <string name="recaptcha_site_key" translatable="false">6Lf8HVAuAAAAAOCEEV7NVZb0xqUmZ3jBB8QRQcnv</string>
 </resources>
