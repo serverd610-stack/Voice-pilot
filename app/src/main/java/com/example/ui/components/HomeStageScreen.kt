@@ -156,6 +156,10 @@ fun HomeStageScreen(
     val isError = status is SessionStatus.Error
     val isStopped = status is SessionStatus.Stopped
     val combinedLevel = maxOf(micLevel, speakerLevel).coerceIn(0f, 1f)
+    var lastErrorMessage by remember { mutableStateOf("") }
+    if (status is SessionStatus.Error) {
+        lastErrorMessage = status.message
+    }
 
     val arrowVisualState = when {
         isError -> VoiceArrowVisualState.ERROR
@@ -192,7 +196,7 @@ fun HomeStageScreen(
 
     val statusLabel = when {
         isError -> stringResource(R.string.status_error)
-        isConnecting -> (status as SessionStatus.Connecting).label
+        status is SessionStatus.Connecting -> status.label
         isStopping -> stringResource(R.string.status_stopping)
         isStopped -> stringResource(R.string.status_stopped)
         isBankingForeground && isActive -> "Banking App Protected"
@@ -401,17 +405,27 @@ fun HomeStageScreen(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            Text(
-                text = when {
-                    isActive -> "Tap arrow to stop • Continuous live listening"
-                    isConnecting -> "Establishing real-time Gemini Live link…"
-                    isError -> "Tap arrow to retry"
-                    else -> "Tap arrow to start • Draggable over apps when enabled"
+            val statusHint = when {
+                isActive -> "Tap arrow to stop • Continuous live listening"
+                isConnecting -> "Establishing real-time Gemini Live link…"
+                isError -> "Tap arrow to retry"
+                else -> "Tap arrow to start • Draggable over apps when enabled"
+            }
+            AnimatedContent(
+                targetState = statusHint,
+                transitionSpec = {
+                    (fadeIn(tween(220)) + slideInVertically(tween(220)) { it / 3 }) togetherWith
+                        (fadeOut(tween(150)) + slideOutVertically(tween(150)) { -it / 3 })
                 },
-                style = MaterialTheme.typography.labelMedium,
-                color = Color(0xFF64748B),
-                textAlign = TextAlign.Center,
-            )
+                label = "status_hint_transition",
+            ) { hint ->
+                Text(
+                    text = hint,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color(0xFF64748B),
+                    textAlign = TextAlign.Center,
+                )
+            }
 
             AnimatedVisibility(
                 visible = isActive || isConnecting,
@@ -485,36 +499,34 @@ fun HomeStageScreen(
             }
 
             AnimatedVisibility(
-                visible = status is SessionStatus.Error,
+                visible = isError,
                 enter = fadeIn(tween(240)) + slideInVertically(tween(240)) { it / 3 },
                 exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { it / 3 },
             ) {
-                if (status is SessionStatus.Error) {
-                    Column {
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Surface(
-                            color = Color(0xFF2B0A10),
-                            shape = RoundedCornerShape(16.dp),
-                            border = BorderStroke(1.dp, Color(0xFF7F1D1D)),
-                            modifier = Modifier.widthIn(max = 360.dp),
+                Column {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Surface(
+                        color = Color(0xFF2B0A10),
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, Color(0xFF7F1D1D)),
+                        modifier = Modifier.widthIn(max = 360.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            Text(
+                                text = lastErrorMessage,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFFFEE2E2),
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(
+                                onClick = onDismissError,
+                                modifier = Modifier.heightIn(min = 48.dp),
                             ) {
-                                Text(
-                                    text = status.message,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = Color(0xFFFEE2E2),
-                                    modifier = Modifier.weight(1f),
-                                )
-                                TextButton(
-                                    onClick = onDismissError,
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                ) {
-                                    Text("Dismiss", color = Color(0xFFFCA5A5))
-                                }
+                                Text("Dismiss", color = Color(0xFFFCA5A5))
                             }
                         }
                     }
