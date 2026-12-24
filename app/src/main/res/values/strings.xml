@@ -1,6 +1,8 @@
 <resources>
     <string name="app_name">skydive2.0</string>
     <string name="tagline">Gemini Live Voice &amp; Vision Assistant</string>
+    <string name="firebase_config_error_title">Firebase configuration unavailable</string>
+    <string name="firebase_config_error_body">VoicePilot cannot start without the real Firebase configuration for this app. Add app/google-services.json for local builds, or configure the FIREBASE_GOOGLE_SERVICES_JSON Actions secret for GitHub builds.</string>
 
     <!-- Navigation -->
     <string name="nav_voice">Voice</string>

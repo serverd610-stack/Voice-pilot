@@ -50,30 +50,63 @@ jobs:
                   print(f"ERROR: {source_label} must be a JSON object.")
                   sys.exit(1)
 
-              project_id = data.get("project_info", {}).get("project_id")
+              project_info = data.get("project_info")
+              if not isinstance(project_info, dict):
+                  print(f"ERROR: {source_label} is missing project_info.")
+                  sys.exit(1)
+
+              project_id = project_info.get("project_id")
               if not isinstance(project_id, str) or not project_id.strip():
                   print(f"ERROR: {source_label} is missing project_info.project_id.")
                   sys.exit(1)
 
-              clients = data.get("client", [])
-              packages = [
-                  c.get("client_info", {}).get("android_client_info", {}).get("package_name")
-                  for c in clients if isinstance(c, dict)
-              ]
-              if EXPECTED_PACKAGE not in packages:
+              project_number = project_info.get("project_number")
+              if not isinstance(project_number, str) or not project_number.strip():
+                  print(f"ERROR: {source_label} is missing project_info.project_number.")
+                  sys.exit(1)
+
+              clients = data.get("client")
+              if not isinstance(clients, list):
+                  print(f"ERROR: {source_label} is missing the client list.")
+                  sys.exit(1)
+
+              matching_client = None
+              for client in clients:
+                  if not isinstance(client, dict):
+                      continue
+                  client_info = client.get("client_info")
+                  if not isinstance(client_info, dict):
+                      continue
+                  android_info = client_info.get("android_client_info")
+                  if isinstance(android_info, dict) and android_info.get("package_name") == EXPECTED_PACKAGE:
+                      matching_client = client
+                      break
+
+              if matching_client is None:
                   print(f"ERROR: {source_label} does not contain Android package '{EXPECTED_PACKAGE}'.")
+                  sys.exit(1)
+
+              client_info = matching_client["client_info"]
+              app_id = client_info.get("mobilesdk_app_id")
+              if not isinstance(app_id, str) or not app_id.strip():
+                  print(f"ERROR: {source_label} is missing the Android Firebase app ID.")
+                  sys.exit(1)
+
+              api_keys = matching_client.get("api_key")
+              if not isinstance(api_keys, list) or not any(
+                  isinstance(key, dict) and isinstance(key.get("current_key"), str) and key["current_key"].strip()
+                  for key in api_keys
+              ):
+                  print(f"ERROR: {source_label} is missing an API key for the Android client.")
                   sys.exit(1)
 
           secret_raw = os.environ.get("FIREBASE_GOOGLE_SERVICES_JSON", "").strip()
           if secret_raw:
               try:
-                  if secret_raw.startswith("{"):
-                      decoded = secret_raw.encode("utf-8")
-                  else:
-                      compact = "".join(secret_raw.split())
-                      decoded = base64.b64decode(compact, validate=True)
+                  compact = "".join(secret_raw.split())
+                  decoded = base64.b64decode(compact, validate=True)
               except Exception:
-                  print("ERROR: FIREBASE_GOOGLE_SERVICES_JSON could not be Base64-decoded.")
+                  print("ERROR: FIREBASE_GOOGLE_SERVICES_JSON must contain Base64-encoded google-services.json.")
                   sys.exit(1)
 
               validate_payload(decoded, "FIREBASE_GOOGLE_SERVICES_JSON")
@@ -101,10 +134,11 @@ jobs:
               print(f"Copied and verified {TARGET_PATH} from repository root for {EXPECTED_PACKAGE}.")
               sys.exit(0)
 
-          print("ERROR: Missing Firebase configuration (app/google-services.json) and GitHub Actions secret FIREBASE_GOOGLE_SERVICES_JSON is not set.")
-          print("To configure GitHub Actions:")
-          print("  1. Base64-encode your app/google-services.json (e.g. 'base64 -w 0 app/google-services.json').")
-          print("  2. Add a repository secret named FIREBASE_GOOGLE_SERVICES_JSON in GitHub -> Settings -> Secrets and variables -> Actions.")
+          print(f"ERROR: Missing Firebase configuration for Android package '{EXPECTED_PACKAGE}'.")
+          print("For GitHub Actions, Base64-encode the real Firebase Android google-services.json:")
+          print("  base64 -w 0 app/google-services.json")
+          print("Then add the output as the repository Actions secret FIREBASE_GOOGLE_SERVICES_JSON.")
+          print("For local builds, place the real configuration at app/google-services.json.")
           sys.exit(1)
           PY
 
