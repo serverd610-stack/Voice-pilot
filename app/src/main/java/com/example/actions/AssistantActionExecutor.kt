@@ -80,6 +80,7 @@ class AssistantActionExecutor(
     private val context: Context,
     private val workspaceDriver: WorkspaceDriver,
     private val requestUserConfirmation: suspend (PolicyCheckResult.RequiresConfirmation, String) -> Boolean,
+    private val onLogRecorded: ((ActionLogEntry) -> Unit)? = null,
 ) {
     private val _actionLogs = MutableStateFlow<List<ActionLogEntry>>(emptyList())
     val actionLogs: StateFlow<List<ActionLogEntry>> = _actionLogs.asStateFlow()
@@ -388,10 +389,11 @@ class AssistantActionExecutor(
     }
 
     private fun appendLog(toolName: String, summary: String, status: ActionLogStatus) {
+        val entry = ActionLogEntry(toolName = toolName, summary = summary, status = status)
         _actionLogs.update { current ->
-            (listOf(ActionLogEntry(toolName = toolName, summary = summary, status = status)) + current)
-                .take(40)
+            (listOf(entry) + current).take(40)
         }
+        onLogRecorded?.invoke(entry)
     }
 
     private fun buildResponse(

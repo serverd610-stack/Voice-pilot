@@ -114,16 +114,21 @@ fun HomeStageScreen(
     selectedVoice: String,
     transcripts: List<TranscriptMessage>,
     actionLogs: List<ActionLogEntry>,
+    userDisplayName: String?,
+    userEmail: String?,
+    firestoreSyncError: String?,
     onStartTapped: () -> Unit,
     onStopTapped: () -> Unit,
     onToggleMute: () -> Unit,
     onGoToHomeScreen: () -> Unit,
     onDismissError: () -> Unit,
+    onDismissFirestoreError: () -> Unit,
     onSelectVoice: (String) -> Unit,
     onOpenMicPermission: () -> Unit,
     onOpenOverlaySettings: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onReplayIntro: () -> Unit,
+    onSignOut: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
@@ -512,6 +517,8 @@ fun HomeStageScreen(
             SafetySheetContent(
                 isAccessibilityEnabled = isAccessibilityEnabled,
                 actionLogs = actionLogs,
+                firestoreSyncError = firestoreSyncError,
+                onDismissFirestoreError = onDismissFirestoreError,
                 onOpenAccessibilitySettings = onOpenAccessibilitySettings,
             )
         }
@@ -530,6 +537,10 @@ fun HomeStageScreen(
                 hasMicPermission = hasMicPermission,
                 hasOverlayPermission = hasOverlayPermission,
                 isAccessibilityEnabled = isAccessibilityEnabled,
+                userDisplayName = userDisplayName,
+                userEmail = userEmail,
+                firestoreSyncError = firestoreSyncError,
+                onDismissFirestoreError = onDismissFirestoreError,
                 onSelectVoice = onSelectVoice,
                 onOpenMicPermission = onOpenMicPermission,
                 onOpenOverlaySettings = onOpenOverlaySettings,
@@ -537,6 +548,10 @@ fun HomeStageScreen(
                 onReplayIntro = {
                     showSettingsSheet = false
                     onReplayIntro()
+                },
+                onSignOut = {
+                    showSettingsSheet = false
+                    onSignOut()
                 },
             )
         }
@@ -547,6 +562,8 @@ fun HomeStageScreen(
 private fun SafetySheetContent(
     isAccessibilityEnabled: Boolean,
     actionLogs: List<ActionLogEntry>,
+    firestoreSyncError: String?,
+    onDismissFirestoreError: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
 ) {
     LazyColumn(
@@ -560,6 +577,14 @@ private fun SafetySheetContent(
                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                 color = Color.White,
             )
+        }
+        if (!firestoreSyncError.isNullOrBlank()) {
+            item {
+                FirestoreErrorBanner(
+                    message = firestoreSyncError,
+                    onDismiss = onDismissFirestoreError,
+                )
+            }
         }
         item {
             SafetyRow(
@@ -731,11 +756,16 @@ private fun SettingsSheetContent(
     hasMicPermission: Boolean,
     hasOverlayPermission: Boolean,
     isAccessibilityEnabled: Boolean,
+    userDisplayName: String?,
+    userEmail: String?,
+    firestoreSyncError: String?,
+    onDismissFirestoreError: () -> Unit,
     onSelectVoice: (String) -> Unit,
     onOpenMicPermission: () -> Unit,
     onOpenOverlaySettings: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onReplayIntro: () -> Unit,
+    onSignOut: () -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -748,6 +778,13 @@ private fun SettingsSheetContent(
             style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
             color = Color.White,
         )
+
+        if (!firestoreSyncError.isNullOrBlank()) {
+            FirestoreErrorBanner(
+                message = firestoreSyncError,
+                onDismiss = onDismissFirestoreError,
+            )
+        }
 
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
@@ -797,6 +834,51 @@ private fun SettingsSheetContent(
             )
         }
 
+        Surface(
+            color = Color(0xFF111827),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.settings_account),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color(0xFF94A3B8),
+                    )
+                    Text(
+                        text = userDisplayName?.takeIf { it.isNotBlank() }
+                            ?: userEmail?.takeIf { it.isNotBlank() }
+                            ?: "Google Account",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                TextButton(
+                    onClick = onSignOut,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("sign_out_button"),
+                ) {
+                    Text(
+                        text = stringResource(R.string.action_sign_out),
+                        color = Color(0xFFFCA5A5),
+                    )
+                }
+            }
+        }
+
         Button(
             onClick = onReplayIntro,
             shape = RoundedCornerShape(50),
@@ -816,6 +898,41 @@ private fun SettingsSheetContent(
             )
             Spacer(modifier = Modifier.size(8.dp))
             Text("Replay Unboxing Intro")
+        }
+    }
+}
+
+@Composable
+private fun FirestoreErrorBanner(
+    message: String,
+    onDismiss: () -> Unit,
+) {
+    Surface(
+        color = Color(0xFF2B0A10),
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, Color(0xFF7F1D1D)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                color = Color(0xFFFEE2E2),
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.action_dismiss),
+                    color = Color(0xFFFCA5A5),
+                )
+            }
         }
     }
 }

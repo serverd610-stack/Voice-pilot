@@ -19,6 +19,10 @@ import com.example.actions.WorkspaceUiState
 import com.example.ai.FirebaseConfigurationException
 import com.example.ai.GeminiLiveClient
 import com.example.audio.LiveAudioEngine
+import com.example.data.FirestoreUiState
+import com.example.data.PersistedActionLog
+import com.example.data.PilotFirestoreRepository
+import com.example.data.UserSettings
 import com.example.overlay.FloatingMascotOverlayController
 import com.example.safety.PendingSafetyConfirmation
 import com.example.safety.PolicyCheckResult
@@ -31,13 +35,19 @@ import com.google.firebase.ai.type.LiveServerGoAway
 import com.google.firebase.ai.type.LiveServerToolCall
 import com.google.firebase.ai.type.LiveSession
 import com.google.firebase.ai.type.PublicPreviewAPI
+import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -83,10 +93,16 @@ sealed interface SessionStatus {
 }
 
 @OptIn(PublicPreviewAPI::class)
-class VoiceAssistantViewModel(application: Application) : AndroidViewModel(application) {
+class VoiceAssistantViewModel(
+    application: Application,
+    private val firestoreRepository: PilotFirestoreRepository,
+    private val currentUserId: String,
+    private val userDisplayName: String? = null,
+) : AndroidViewModel(application) {
 
     private val appContext = application.applicationContext
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val onboardingPrefKey = "${KEY_ONBOARDING_DONE}_$currentUserId"
     private val geminiLiveClient = GeminiLiveClient(appContext)
     private val audioEngine = LiveAudioEngine(appContext)
     private val floatingMascotOverlay = FloatingMascotOverlayController(
@@ -94,8 +110,14 @@ class VoiceAssistantViewModel(application: Application) : AndroidViewModel(appli
         windowType = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
     )
 
+    private var hasManuallyReplayedIntro = false
+
     private val _appStage = MutableStateFlow(
-        if (prefs.getBoolean(KEY_ONBOARDING_DONE, false)) AppStage.HOME else AppStage.POUCH
+        if (prefs.getBoolean(onboardingPrefKey, prefs.getBoolean(KEY_ONBOARDING_DONE, false))) {
+            AppStage.HOME
+        } else {
+            AppStage.POUCH
+        }
     )
     val appStage: StateFlow<AppStage> = _appStage.asStateFlow()
 
@@ -123,6 +145,9 @@ class VoiceAssistantViewModel(application: Application) : AndroidViewModel(appli
     private val _showScreenConsentDialog = MutableStateFlow(false)
     val showScreenConsentDialog: StateFlow<Boolean> = _showScreenConsentDialog.asStateFlow()
 
+    private val _firestoreError = MutableStateFlow<String?>(null)
+    val firestoreError: StateFlow<String?> = _firestoreError.asStateFlow()
+
     val isMuted: StateFlow<Boolean> = audioEngine.isMuted
     val micLevel: StateFlow<Float> = audioEngine.micLevel
     val speakerLevel: StateFlow<Float> = audioEngine.speakerLevel
@@ -134,10 +159,83 @@ class VoiceAssistantViewModel(application: Application) : AndroidViewModel(appli
     val isBankingForeground: StateFlow<Boolean> = AccessibilityBridge.isBankingForeground
     val overlayStatusMode: StateFlow<OverlayStatusMode> = AccessibilityBridge.overlayStatusMode
 
+    val userSettingsState: StateFlow<FirestoreUiState<UserSettings?>> =
+        firestoreRepository.observeUserSettings(currentUserId)
+            .map<UserSettings?, FirestoreUiState<UserSettings?>> { FirestoreUiState.Success(it) }
+            .catch { error ->
+                val firestoreException = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (firestoreException == null && error is CancellationException) throw error
+                val rootError = firestoreException ?: error
+                Log.w(TAG, "Error observing user settings", rootError)
+                emit(FirestoreUiState.Error(rootError.message ?: "Failed to sync settings"))
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5_000L),
+                initialValue = FirestoreUiState.Loading,
+            )
+
+    private val persistedActionLogsState: StateFlow<FirestoreUiState<List<PersistedActionLog>>> =
+        firestoreRepository.observeActionLogs(currentUserId)
+            .map<List<PersistedActionLog>, FirestoreUiState<List<PersistedActionLog>>> {
+                FirestoreUiState.Success(it)
+            }
+            .catch { error ->
+                val firestoreException = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (firestoreException == null && error is CancellationException) throw error
+                val rootError = firestoreException ?: error
+                Log.w(TAG, "Error observing action logs", rootError)
+                emit(FirestoreUiState.Error(rootError.message ?: "Failed to sync action logs"))
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5_000L),
+                initialValue = FirestoreUiState.Loading,
+            )
+
     init {
         floatingMascotOverlay.startObserving(
             shouldManageWindow = { Settings.canDrawOverlays(appContext) },
         )
+
+        viewModelScope.launch {
+            userSettingsState.collect { state ->
+                when (state) {
+                    is FirestoreUiState.Success -> {
+                        val settings = state.data
+                        if (settings != null) {
+                            if (settings.preferredVoice in GeminiLiveClient.AVAILABLE_VOICES &&
+                                _sessionStatus.value is SessionStatus.Idle
+                            ) {
+                                _selectedVoice.value = settings.preferredVoice
+                            }
+                            if (settings.onboardingCompleted && !hasManuallyReplayedIntro) {
+                                prefs.edit().putBoolean(onboardingPrefKey, true).apply()
+                                _appStage.value = AppStage.HOME
+                            }
+                        } else {
+                            persistUserSettings()
+                        }
+                    }
+                    is FirestoreUiState.Error -> {
+                        _firestoreError.value = state.message
+                    }
+                    FirestoreUiState.Loading -> Unit
+                }
+            }
+        }
+
+        viewModelScope.launch {
+            persistedActionLogsState.collect { state ->
+                if (state is FirestoreUiState.Error) {
+                    _firestoreError.value = state.message
+                }
+            }
+        }
     }
 
     private var confirmationDeferred: CompletableDeferred<Boolean>? = null
@@ -335,10 +433,30 @@ class VoiceAssistantViewModel(application: Application) : AndroidViewModel(appli
         workspaceDriver = workspaceDriver,
         requestUserConfirmation = { check, toolName ->
             awaitUserConfirmation(check, toolName)
-        }
+        },
+        onLogRecorded = { entry ->
+            viewModelScope.launch {
+                val result = firestoreRepository.recordActionLog(currentUserId, entry)
+                result.exceptionOrNull()?.let { err ->
+                    _firestoreError.value = err.localizedMessage ?: "Failed to sync action log."
+                }
+            }
+        },
     )
 
-    val actionLogs: StateFlow<List<ActionLogEntry>> = actionExecutor.actionLogs
+    val actionLogs: StateFlow<List<ActionLogEntry>> =
+        combine(actionExecutor.actionLogs, persistedActionLogsState) { localLogs, cloudState ->
+            val cloudLogs = (cloudState as? FirestoreUiState.Success)?.data
+                ?.map { it.toActionLogEntry() }
+                .orEmpty()
+            (localLogs + cloudLogs)
+                .distinctBy { it.id }
+                .take(40)
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = emptyList(),
+        )
 
     fun onPouchOpened() {
         _appStage.value = AppStage.MASCOT_INTRO
@@ -349,8 +467,13 @@ class VoiceAssistantViewModel(application: Application) : AndroidViewModel(appli
     }
 
     fun onGuidedSetupComplete() {
-        prefs.edit().putBoolean(KEY_ONBOARDING_DONE, true).apply()
+        hasManuallyReplayedIntro = false
+        prefs.edit()
+            .putBoolean(KEY_ONBOARDING_DONE, true)
+            .putBoolean(onboardingPrefKey, true)
+            .apply()
         _appStage.value = AppStage.HOME
+        persistUserSettings(onboardingCompletedOverride = true)
     }
 
     fun stepBackOnboarding() {
@@ -362,6 +485,7 @@ class VoiceAssistantViewModel(application: Application) : AndroidViewModel(appli
     }
 
     fun replayIntro() {
+        hasManuallyReplayedIntro = true
         _appStage.value = AppStage.POUCH
     }
 
@@ -371,11 +495,43 @@ class VoiceAssistantViewModel(application: Application) : AndroidViewModel(appli
 
     fun selectVoice(voiceName: String) {
         _selectedVoice.value = voiceName
+        persistUserSettings(voiceOverride = voiceName)
     }
 
     fun dismissError() {
         if (_sessionStatus.value is SessionStatus.Error) {
             _sessionStatus.value = SessionStatus.Idle
+        }
+    }
+
+    fun dismissFirestoreError() {
+        _firestoreError.value = null
+    }
+
+    suspend fun prepareForSignOut() {
+        cleanupSessionResources()
+        if (isScreenSharing.value) {
+            runCatching { stopScreenShareService() }
+        }
+    }
+
+    private fun persistUserSettings(
+        voiceOverride: String? = null,
+        onboardingCompletedOverride: Boolean? = null,
+    ) {
+        val voiceToSave = voiceOverride ?: _selectedVoice.value
+        val onboardingDone = onboardingCompletedOverride
+            ?: prefs.getBoolean(onboardingPrefKey, prefs.getBoolean(KEY_ONBOARDING_DONE, false))
+        viewModelScope.launch {
+            val result = firestoreRepository.saveUserSettings(
+                userId = currentUserId,
+                displayName = userDisplayName,
+                preferredVoice = voiceToSave,
+                onboardingCompleted = onboardingDone,
+            )
+            result.exceptionOrNull()?.let { err ->
+                _firestoreError.value = err.localizedMessage ?: "Failed to save settings to cloud."
+            }
         }
     }
 

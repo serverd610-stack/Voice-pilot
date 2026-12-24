@@ -73,4 +73,11 @@
     <string name="mic_permission_grant">Grant Mic Access</string>
     <string name="empty_transcript_title">Say hello to VoicePilot</string>
     <string name="empty_transcript_subtitle">Tap Start to begin a real-time Gemini 3.8 Live conversation. You can mute, share your screen, or use voice actions anytime.</string>
+
+    <!-- Authentication & Cloud Sync -->
+    <string name="auth_sign_in_google">Sign in with Google</string>
+    <string name="auth_subtitle">Sign in with Google to sync your Pilot voice preferences and safety audit logs securely.</string>
+    <string name="auth_privacy_note">Your settings and safety logs are isolated to your Google account in Firebase Firestore.</string>
+    <string name="action_sign_out">Sign out</string>
+    <string name="settings_account">Signed-in account</string>
 </resources>
