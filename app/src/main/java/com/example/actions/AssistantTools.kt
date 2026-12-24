@@ -1,7 +1,7 @@
 package com.example.actions
 
-import com.google.firebase.ai.type.FunctionDeclaration
-import com.google.firebase.ai.type.Schema
+import com.example.ai.FunctionDeclaration
+import com.example.ai.Schema
 
 object AssistantTools {
 

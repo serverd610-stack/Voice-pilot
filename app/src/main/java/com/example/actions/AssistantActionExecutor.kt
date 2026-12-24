@@ -11,8 +11,8 @@ import com.example.accessibility.AccessibilityBridge
 import com.example.safety.BankingAppBlocker
 import com.example.safety.PolicyCheckResult
 import com.example.safety.SafetyPolicyGate
-import com.google.firebase.ai.type.FunctionCallPart
-import com.google.firebase.ai.type.FunctionResponsePart
+import com.example.ai.FunctionCallPart
+import com.example.ai.FunctionResponsePart
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow

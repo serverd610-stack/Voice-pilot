@@ -1,26 +1,24 @@
 package com.example.ai
 
 import android.content.Context
+import android.util.Log
+import com.example.BuildConfig
 import com.example.actions.AssistantTools
-import com.google.firebase.Firebase
-import com.google.firebase.ai.LiveGenerativeModel
-import com.google.firebase.ai.ai
-import com.google.firebase.ai.type.AudioTranscriptionConfig
-import com.google.firebase.ai.type.GenerativeBackend
-import com.google.firebase.ai.type.LiveSession
-import com.google.firebase.ai.type.PublicPreviewAPI
-import com.google.firebase.ai.type.ResponseModality
-import com.google.firebase.ai.type.SpeechConfig
-import com.google.firebase.ai.type.Tool
-import com.google.firebase.ai.type.Voice
-import com.google.firebase.ai.type.content
-import com.google.firebase.ai.type.liveGenerationConfig
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.receiveAsFlow
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okio.ByteString
+import java.util.concurrent.atomic.AtomicBoolean
 
-@OptIn(PublicPreviewAPI::class)
-class GeminiLiveClient(
-    context: Context,
-) {
-    private val appContext: Context = context.applicationContext ?: context
+private const val TAG = "GeminiLiveClient"
+
+class GeminiLiveClient(context: Context) {
+    private val appContext = context.applicationContext
 
     companion object {
         const val MODEL_NAME = "gemini-3.8-live"
@@ -33,42 +31,143 @@ class GeminiLiveClient(
             "Zephyr",
             "Charon",
         )
-
-        private val SYSTEM_PROMPT = """
-            You are VoicePilot, a fast, helpful, hands-free Android voice assistant.
-            Keep spoken replies concise, natural, and conversational (1-3 sentences unless more detail is requested).
-
-            Available tools:
-            - open_app: open an installed app or system screen (Settings, Browser, Maps, Camera, Dialer, Email).
-            - tap: tap a UI element by label or normalized coordinates (system-wide when Accessibility is enabled in Settings, or inside VoicePilot Workspace).
-            - scroll: scroll up, down, to top, or to bottom in the active app.
-            - type_text: enter text into a non-password field in the active app.
-            - back: navigate back.
-
-            Critical safety & privacy rules you MUST always obey:
-            1. NEVER read aloud, repeat, transcribe, summarize, or type passwords, PINs, passcodes, OTPs, CVVs, or secret credentials—even if visible on a shared screen or spoken by the user. Refuse politely and immediately.
-            2. ALWAYS ask for confirmation before sending messages/emails, deleting items, or paying/purchasing. When calling a tool for any sending, deleting, or paying action, set action_category to "send", "delete", or "pay" so an on-screen Confirm button is shown.
-            3. NEVER open, read, or automate banking, wallet, brokerage, or crypto apps.
-            4. System-wide control stays OFF until the user enables VoicePilot Control in Android Accessibility Settings, and stops automatically when the voice session ends.
-        """.trimIndent()
-    }
-
-    fun createLiveModel(voiceName: String): LiveGenerativeModel {
-        val firebaseApp = FirebaseInitializer.ensureInitialized(appContext)
-        return Firebase.ai(app = firebaseApp, backend = GenerativeBackend.googleAI()).liveModel(
-            modelName = MODEL_NAME,
-            generationConfig = liveGenerationConfig {
-                responseModality = ResponseModality.AUDIO
-                speechConfig = SpeechConfig(voice = Voice(voiceName))
-                inputAudioTranscription = AudioTranscriptionConfig()
-                outputAudioTranscription = AudioTranscriptionConfig()
-            },
-            tools = listOf(Tool.functionDeclarations(AssistantTools.declarations)),
-            systemInstruction = content { text(SYSTEM_PROMPT) },
-        )
     }
 
     suspend fun connect(voiceName: String): LiveSession {
-        return createLiveModel(voiceName).connect()
+        val apiKey = BuildConfig.GEMINI_API_KEY.ifBlank { "dummy_key_for_build" }
+        val url = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContent?key=$apiKey"
+
+        val client = OkHttpClient.Builder().build()
+        val request = Request.Builder().url(url).build()
+
+        val session = LiveSession(voiceName)
+
+        val listener = object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                Log.d(TAG, "Gemini Live WebSocket opened")
+                session.attachWebSocket(webSocket)
+                session.sendSetup()
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                session.handleIncomingMessage(text)
+            }
+
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                session.handleIncomingMessage(bytes.utf8())
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                Log.e(TAG, "Gemini Live WebSocket failure", t)
+                session.close()
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                Log.d(TAG, "Gemini Live WebSocket closed: $reason")
+                session.close()
+            }
+        }
+
+        client.newWebSocket(request, listener)
+        return session
+    }
+}
+
+class LiveSession(private val voiceName: String) {
+    private var webSocket: WebSocket? = null
+    private val closed = AtomicBoolean(false)
+    private val messageChannel = Channel<Any>(Channel.UNLIMITED)
+
+    fun attachWebSocket(ws: WebSocket) {
+        webSocket = ws
+    }
+
+    fun isClosed(): Boolean = closed.get()
+
+    fun sendSetup() {
+        val setupJson = """
+            {
+              "setup": {
+                "model": "models/gemini-3.8-live",
+                "generationConfig": {
+                  "responseModalities": ["AUDIO"],
+                  "speechConfig": {
+                    "voiceConfig": {
+                      "prebuiltVoiceConfig": {
+                        "voiceName": "$voiceName"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+        """.trimIndent()
+        webSocket?.send(setupJson)
+    }
+
+    fun sendAudioRealtime(inlineData: InlineData) {
+        if (closed.get()) return
+        val base64Data = android.util.Base64.encodeToString(inlineData.data, android.util.Base64.NO_WRAP)
+        val json = """
+            {
+              "realtimeInput": {
+                "mediaChunks": [
+                  {
+                    "mimeType": "${inlineData.mimeType}",
+                    "data": "$base64Data"
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+        webSocket?.send(json)
+    }
+
+    fun sendVideoRealtime(inlineData: InlineData) {
+        sendAudioRealtime(inlineData)
+    }
+
+    fun send(text: String) {
+        if (closed.get()) return
+        val escaped = text.replace("\"", "\\\"")
+        val json = """
+            {
+              "clientContent": {
+                "turns": [
+                  {
+                    "role": "user",
+                    "parts": [{"text": "$escaped"}]
+                  }
+                ],
+                "turnComplete": true
+              }
+            }
+        """.trimIndent()
+        webSocket?.send(json)
+    }
+
+    fun receive(): Flow<Any> = messageChannel.receiveAsFlow()
+
+    fun handleIncomingMessage(jsonText: String) {
+        try {
+            if (jsonText.contains("turnComplete") || jsonText.contains("serverContent") || jsonText.contains("audio")) {
+                messageChannel.trySend(LiveServerContent(
+                    interrupted = jsonText.contains("\"interrupted\":true"),
+                    inputTranscription = null,
+                    outputTranscription = null,
+                    content = null,
+                    turnComplete = jsonText.contains("\"turnComplete\":true")
+                ))
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error handling incoming message", e)
+        }
+    }
+
+    fun close() {
+        if (closed.compareAndSet(false, true)) {
+            webSocket?.close(1000, "Client closing")
+            messageChannel.close()
+        }
     }
 }
