@@ -15,8 +15,16 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -24,9 +32,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.Lifecycle
@@ -38,6 +49,8 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.R
 import com.example.accessibility.AccessibilityBridge
+import com.example.ai.FirebaseInitStatus
+import com.example.ai.FirebaseInitializer
 import com.example.auth.AuthScreen
 import com.example.auth.authStateFlow
 import com.example.auth.signOutFromApp
@@ -50,10 +63,26 @@ import com.example.ui.components.SafetyConfirmationDialog
 import com.example.ui.components.isAccessibilityEnabledInSettings
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
-import com.google.firebase.firestore.FirebaseFirestore
 
 @Composable
 fun VoicePilotApp() {
+    val context = LocalContext.current
+    val firebaseStatus = remember(context) {
+        val status = FirebaseInitializer.initializeIfPossible(context)
+        val hasFirestoreDatabaseId = runCatching {
+            context.getString(R.string.firestore_database_id).isNotBlank()
+        }.getOrDefault(false)
+        if (status is FirebaseInitStatus.Ready && !hasFirestoreDatabaseId) {
+            FirebaseInitStatus.Failed("Firestore database ID is not configured.")
+        } else {
+            status
+        }
+    }
+    if (firebaseStatus !is FirebaseInitStatus.Ready) {
+        FirebaseConfigurationUnavailable()
+        return
+    }
+
     val auth = remember { Firebase.auth }
     val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
     val user = currentUser
@@ -69,6 +98,32 @@ fun VoicePilotApp() {
                 currentUserId = uid,
                 userDisplayName = user.displayName,
                 userEmail = user.email,
+            )
+        }
+    }
+}
+
+@Composable
+private fun FirebaseConfigurationUnavailable() {
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(24.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                text = stringResource(R.string.firebase_config_error_title),
+                style = MaterialTheme.typography.headlineSmall,
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(
+                text = stringResource(R.string.firebase_config_error_body),
+                style = MaterialTheme.typography.bodyLarge,
             )
         }
     }
@@ -91,8 +146,7 @@ private fun AuthenticatedVoicePilotApp(
                 val app = checkNotNull(this[APPLICATION_KEY]) {
                     "APPLICATION_KEY missing from CreationExtras"
                 }
-                val databaseId = app.getString(R.string.firestore_database_id)
-                val db = FirebaseFirestore.getInstance(databaseId)
+                val db = PilotFirestoreRepository.createFirestore(app)
                 VoiceAssistantViewModel(
                     application = app,
                     firestoreRepository = PilotFirestoreRepository(db),

@@ -3,6 +3,7 @@ package com.example.data
 import android.content.Context
 import com.example.R
 import com.example.actions.ActionLogEntry
+import com.example.ai.FirebaseInitializer
 import com.example.ai.GeminiLiveClient
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -28,11 +29,19 @@ class PilotFirestoreRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth,
 ) {
-    constructor(context: Context) : this(
-        FirebaseFirestore.getInstance(
-            context.applicationContext.getString(R.string.firestore_database_id)
-        )
-    )
+    constructor(context: Context) : this(createFirestore(context))
+
+    companion object {
+        fun createFirestore(context: Context): FirebaseFirestore {
+            val appContext = context.applicationContext
+            FirebaseInitializer.ensureInitialized(appContext)
+            val databaseId = appContext.getString(R.string.firestore_database_id).trim()
+            check(databaseId.isNotEmpty()) {
+                "Firestore database ID is not configured."
+            }
+            return FirebaseFirestore.getInstance(databaseId)
+        }
+    }
 
     private fun requireUserId(): String {
         val uid = auth.currentUser?.uid
