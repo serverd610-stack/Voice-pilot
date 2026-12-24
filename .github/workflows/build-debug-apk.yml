@@ -42,6 +42,38 @@ jobs:
           yes | sdkmanager --licenses > /dev/null || true
           sdkmanager "platform-tools" "platforms;android-37.0" "build-tools;37.0.0"
 
+      - name: Verify official Gradle Wrapper JAR checksum
+        id: verify_wrapper_jar
+        run: |
+          set -euo pipefail
+          OFFICIAL_WRAPPER_SHA=$(curl -fsSL https://services.gradle.org/distributions/gradle-9.3.1-wrapper.jar.sha256 | tr -d '[:space:]')
+          EXPECTED_DIST_SHA="b266d5ff6b90eada6dc3b20cb090e3731302e553a27c5d3e4df1f0d76beaff06"
+          ACTUAL_SHA=""
+          if [ -f "gradle/wrapper/gradle-wrapper.jar" ]; then
+            ACTUAL_SHA=$(sha256sum gradle/wrapper/gradle-wrapper.jar | awk '{print $1}')
+          fi
+
+          if [ "$ACTUAL_SHA" = "$OFFICIAL_WRAPPER_SHA" ]; then
+            echo "Verified gradle/wrapper/gradle-wrapper.jar matches official Gradle 9.3.1 checksum ($OFFICIAL_WRAPPER_SHA)."
+          else
+            echo "WARN: gradle/wrapper/gradle-wrapper.jar SHA-256 ($ACTUAL_SHA) != official ($OFFICIAL_WRAPPER_SHA). Restoring from official Gradle 9.3.1 distribution..."
+            curl -fsSL -o /tmp/gradle-9.3.1-bin.zip https://services.gradle.org/distributions/gradle-9.3.1-bin.zip
+            echo "${EXPECTED_DIST_SHA}  /tmp/gradle-9.3.1-bin.zip" | sha256sum -c -
+            rm -rf /tmp/gradle-official
+            unzip -q /tmp/gradle-9.3.1-bin.zip -d /tmp/gradle-official
+            /tmp/gradle-official/gradle-9.3.1/bin/gradle wrapper \
+              --gradle-version=9.3.1 \
+              --gradle-distribution-sha256-sum="${EXPECTED_DIST_SHA}" \
+              --no-daemon
+            rm -rf /tmp/gradle-official /tmp/gradle-9.3.1-bin.zip
+            NEW_SHA=$(sha256sum gradle/wrapper/gradle-wrapper.jar | awk '{print $1}')
+            if [ "$NEW_SHA" != "$OFFICIAL_WRAPPER_SHA" ]; then
+              echo "ERROR: Restored wrapper JAR checksum ($NEW_SHA) still does not match official ($OFFICIAL_WRAPPER_SHA)."
+              exit 1
+            fi
+            echo "Restored and verified official Gradle 9.3.1 wrapper JAR ($NEW_SHA)."
+          fi
+
       - name: 4. Configure Gradle & caching
         id: setup_gradle
         uses: gradle/actions/setup-gradle@v6
@@ -283,6 +315,7 @@ jobs:
               "setup_java:${{ steps.setup_java.outcome }}" \
               "setup_android:${{ steps.setup_android.outcome }}" \
               "install_sdk:${{ steps.install_sdk.outcome }}" \
+              "verify_wrapper_jar:${{ steps.verify_wrapper_jar.outcome }}" \
               "setup_gradle:${{ steps.setup_gradle.outcome }}" \
               "validate_gradle:${{ steps.validate_gradle.outcome }}" \
               "compile_kotlin:${{ steps.compile_kotlin.outcome }}" \
