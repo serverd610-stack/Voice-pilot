@@ -188,7 +188,7 @@ jobs:
             echo "ERROR: Unexpected package name '$PKG_NAME'"
             exit 1
           fi
-          if [ "$APP_LABEL" != "VoicePilot" ]; then
+          if [ "$APP_LABEL" != "skydive2.0" ]; then
             echo "ERROR: Unexpected app label '$APP_LABEL'"
             exit 1
           fi

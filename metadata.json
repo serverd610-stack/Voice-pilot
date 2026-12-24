@@ -1,5 +1,5 @@
 {
-  "name": "VoicePilot",
+  "name": "skydive2.0",
   "description": "Hands-free Android voice assistant powered by Gemini Live API with screen sharing and safety controls.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]

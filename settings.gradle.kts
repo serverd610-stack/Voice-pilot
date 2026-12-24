@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "VoicePilot"
+rootProject.name = "skydive2.0"
 
 include(":app")
