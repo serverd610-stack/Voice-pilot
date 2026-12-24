@@ -316,7 +316,6 @@ class VoicePilotAccessibilityService : AccessibilityService(), AccessibilityServ
     override fun updateSessionOverlay(armed: Boolean, bankingBlocked: Boolean) {
         mainHandler.post {
             if (!armed) {
-                fallbackMascotOverlay?.hide()
                 dismissConfirmOverlayInternal(approved = false)
             }
         }

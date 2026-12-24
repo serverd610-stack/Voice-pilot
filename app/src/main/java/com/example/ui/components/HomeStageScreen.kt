@@ -107,11 +107,13 @@ import com.example.actions.ActionLogStatus
 import com.example.ai.GeminiLiveClient
 import com.example.ui.SessionStatus
 import com.example.ui.TranscriptMessage
+import com.example.ui.VoiceTurnState
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeStageScreen(
     status: SessionStatus,
+    voiceTurnState: VoiceTurnState = VoiceTurnState.IDLE,
     isMuted: Boolean,
     micLevel: Float,
     speakerLevel: Float,
@@ -131,6 +133,8 @@ fun HomeStageScreen(
     onStartTapped: () -> Unit,
     onStopTapped: () -> Unit,
     onToggleMute: () -> Unit,
+    onRequestScreenShare: () -> Unit = {},
+    onStopScreenShare: () -> Unit = {},
     onGoToHomeScreen: () -> Unit,
     onDismissError: () -> Unit,
     onDismissFirestoreError: () -> Unit,
@@ -149,97 +153,56 @@ fun HomeStageScreen(
     val isActive = status is SessionStatus.Active
     val isConnecting = status is SessionStatus.Connecting
     val isStopping = status is SessionStatus.Stopping
+    val isError = status is SessionStatus.Error
+    val isStopped = status is SessionStatus.Stopped
     val combinedLevel = maxOf(micLevel, speakerLevel).coerceIn(0f, 1f)
 
-    val coreColor by animateColorAsState(
-        targetValue = when {
-            isActive || isStopping -> Color(0xFFDC2626)
-            isConnecting -> Color(0xFF0284C7)
-            else -> Color(0xFF2563EB)
-        },
-        animationSpec = tween(420),
-        label = "core_color",
-    )
-    val auraColor by animateColorAsState(
-        targetValue = when {
-            isActive || isStopping -> Color(0xFFFB7185)
-            else -> Color(0xFF38BDF8)
-        },
-        animationSpec = tween(420),
-        label = "aura_color",
-    )
-
-    val infinite = rememberInfiniteTransition(label = "home_orb_pulse")
-    val pulse by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (isConnecting) 1150 else 2400, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "ring_pulse",
-    )
-    val sweepAngle by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "orb_sweep_angle",
-    )
-    val glowBreath by infinite.animateFloat(
-        initialValue = 0.85f,
-        targetValue = 1.15f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2000, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "orb_glow_breath",
-    )
-
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val pressScale by animateFloatAsState(
-        targetValue = if (isPressed) 0.94f else 1f,
-        animationSpec = spring(dampingRatio = 0.55f, stiffness = 500f),
-        label = "button_press_scale",
-    )
-    val targetButtonScale = 1f + (if (isActive) combinedLevel * 0.08f else 0f)
-    val buttonScale by animateFloatAsState(
-        targetValue = targetButtonScale,
-        animationSpec = spring(dampingRatio = 0.65f),
-        label = "button_scale",
-    )
-
-    val mascotMood = when {
-        isConnecting -> MascotMood.CONNECTING
-        isActive && isMuted -> MascotMood.MUTED
-        isActive && overlayStatusMode == OverlayStatusMode.WORKING -> MascotMood.WORKING
-        isActive && speakerLevel > 0.14f -> MascotMood.SPEAKING
-        isActive -> MascotMood.LISTENING
-        else -> MascotMood.IDLE
+    val arrowVisualState = when {
+        isError -> VoiceArrowVisualState.ERROR
+        isConnecting -> VoiceArrowVisualState.THINKING
+        isStopping || isStopped -> VoiceArrowVisualState.STOPPED
+        isActive -> when (voiceTurnState) {
+            VoiceTurnState.SPEAKING -> VoiceArrowVisualState.SPEAKING
+            VoiceTurnState.THINKING -> VoiceArrowVisualState.THINKING
+            VoiceTurnState.ERROR -> VoiceArrowVisualState.ERROR
+            VoiceTurnState.STOPPED -> VoiceArrowVisualState.STOPPED
+            VoiceTurnState.LISTENING, VoiceTurnState.IDLE -> {
+                if (isMuted) VoiceArrowVisualState.IDLE
+                else if (overlayStatusMode == OverlayStatusMode.WORKING) VoiceArrowVisualState.THINKING
+                else VoiceArrowVisualState.LISTENING
+            }
+        }
+        else -> VoiceArrowVisualState.IDLE
     }
 
     val statusIndicatorColor by animateColorAsState(
         targetValue = when {
-            isBankingForeground -> Color(0xFFFBBF24)
+            isError -> Color(0xFFEF4444)
+            isBankingForeground && isActive -> Color(0xFFFBBF24)
             isActive && isMuted -> Color(0xFFFBBF24)
-            isActive && overlayStatusMode == OverlayStatusMode.WORKING -> Color(0xFF60A5FA)
-            isActive && speakerLevel > 0.14f -> Color(0xFF38BDF8)
-            isActive -> Color(0xFF34D399)
-            isConnecting -> Color(0xFF60A5FA)
-            else -> Color(0xFF38BDF8)
+            arrowVisualState == VoiceArrowVisualState.THINKING -> Color(0xFF38BDF8)
+            arrowVisualState == VoiceArrowVisualState.SPEAKING -> Color(0xFF22D3EE)
+            arrowVisualState == VoiceArrowVisualState.LISTENING -> Color(0xFF00E5FF)
+            isStopped -> Color(0xFF64748B)
+            else -> Color(0xFF0EA5E9)
         },
         animationSpec = tween(320),
         label = "status_indicator_color",
     )
 
     val statusLabel = when {
-        isConnecting -> stringResource(R.string.status_short_connecting)
-        isBankingForeground -> "Banking App Protected"
-        isMuted -> stringResource(R.string.status_muted)
-        else -> overlayStatusMode.label
+        isError -> stringResource(R.string.status_error)
+        isConnecting -> (status as SessionStatus.Connecting).label
+        isStopping -> stringResource(R.string.status_stopping)
+        isStopped -> stringResource(R.string.status_stopped)
+        isBankingForeground && isActive -> "Banking App Protected"
+        isActive && isMuted -> stringResource(R.string.status_muted)
+        isActive -> when (arrowVisualState) {
+            VoiceArrowVisualState.SPEAKING -> stringResource(R.string.status_speaking)
+            VoiceArrowVisualState.THINKING -> stringResource(R.string.status_thinking)
+            else -> stringResource(R.string.status_listening)
+        }
+        else -> stringResource(R.string.status_idle)
     }
 
     val timerColor by animateColorAsState(
@@ -344,6 +307,30 @@ fun HomeStageScreen(
                     )
                     DropdownMenuItem(
                         text = {
+                            Text(
+                                text = if (isScreenSharing) {
+                                    stringResource(R.string.action_stop_sharing)
+                                } else {
+                                    stringResource(R.string.action_share_screen)
+                                },
+                                color = Color.White,
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.Layers,
+                                contentDescription = null,
+                                tint = if (isScreenSharing) Color(0xFF34D399) else Color(0xFF38BDF8),
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            if (isScreenSharing) onStopScreenShare() else onRequestScreenShare()
+                        },
+                        modifier = Modifier.testTag("menu_screen_share_item"),
+                    )
+                    DropdownMenuItem(
+                        text = {
                             Text(stringResource(R.string.menu_safety), color = Color.White)
                         },
                         leadingIcon = {
@@ -380,7 +367,7 @@ fun HomeStageScreen(
             }
         }
 
-        // Center Glowing Orb Button + Mascot
+        // Center Futuristic Holographic Arrow Voice Control
         Column(
             modifier = Modifier
                 .align(Alignment.Center)
@@ -388,180 +375,112 @@ fun HomeStageScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
-            Box(
-                modifier = Modifier.size(296.dp),
-                contentAlignment = Alignment.Center,
+            FloatingArrowButton(
+                visualState = arrowVisualState,
+                audioLevel = if (arrowVisualState == VoiceArrowVisualState.SPEAKING) speakerLevel else combinedLevel,
+                contentDescription = stringResource(R.string.floating_arrow_cd),
+                enabled = !isStopping,
+                size = 280.dp,
+                onClick = {
+                    if (isActive || isConnecting) {
+                        onStopTapped()
+                    } else {
+                        onStartTapped()
+                    }
+                },
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            GlowingStatusPill(
+                label = statusLabel,
+                accentColor = statusIndicatorColor,
+                isPulsing = (isActive && !isMuted && !isBankingForeground) || isConnecting,
+                pulseDurationMs = if (isConnecting) 850 else 1350,
+            )
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Text(
+                text = when {
+                    isActive -> "Tap arrow to stop • Continuous live listening"
+                    isConnecting -> "Establishing real-time Gemini Live link…"
+                    isError -> "Tap arrow to retry"
+                    else -> "Tap arrow to start • Draggable over apps when enabled"
+                },
+                style = MaterialTheme.typography.labelMedium,
+                color = Color(0xFF64748B),
+                textAlign = TextAlign.Center,
+            )
+
+            AnimatedVisibility(
+                visible = isActive || isConnecting,
+                enter = fadeIn(tween(240)) + scaleIn(initialScale = 0.92f, animationSpec = tween(240)),
+                exit = fadeOut(tween(180)) + scaleOut(targetScale = 0.92f, animationSpec = tween(180)),
             ) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val center = Offset(size.width / 2f, size.height / 2f)
-                    val maxR = size.minDimension / 2f
-
-                    // Breathing radial aura behind the orb
-                    val auraRadius = (maxR * glowBreath).coerceAtMost(maxR)
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                auraColor.copy(alpha = (0.46f + combinedLevel * 0.24f).coerceAtMost(0.8f)),
-                                coreColor.copy(alpha = 0.24f),
-                                Color.Transparent,
-                            ),
-                            center = center,
-                            radius = auraRadius,
-                        ),
-                        radius = auraRadius,
-                        center = center,
-                    )
-
-                    // Dual staggered sonar pulse rings
-                    val ringStroke = (if (isActive || isConnecting) 2.2f else 1.6f).dp.toPx()
-                    listOf(pulse, (pulse + 0.5f) % 1f).forEach { phase ->
-                        val ringRadius = maxR * (0.64f + 0.35f * phase)
-                        val ringAlpha = (1f - phase) * (if (isActive || isConnecting) 0.58f else 0.26f)
-                        drawCircle(
-                            color = auraColor.copy(alpha = ringAlpha),
-                            radius = ringRadius,
-                            center = center,
-                            style = Stroke(width = ringStroke),
-                        )
-                    }
-
-                    // Sweeping luminous arc during Connecting or Working
-                    if (isConnecting || (isActive && overlayStatusMode == OverlayStatusMode.WORKING)) {
-                        val arcR = maxR * 0.78f
-                        val arcSize = Size(arcR * 2f, arcR * 2f)
-                        val topLeft = Offset(center.x - arcR, center.y - arcR)
-                        drawArc(
-                            color = auraColor.copy(alpha = 0.85f),
-                            startAngle = sweepAngle,
-                            sweepAngle = 72f,
-                            useCenter = false,
-                            topLeft = topLeft,
-                            size = arcSize,
-                            style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round),
-                        )
-                    }
-                }
-
-                val buttonLabel = when {
-                    isStopping -> "Stopping…"
-                    isActive -> stringResource(R.string.action_stop)
-                    isConnecting -> stringResource(R.string.status_short_connecting)
-                    else -> stringResource(R.string.action_start)
-                }
-
-                Surface(
-                    shape = CircleShape,
-                    color = coreColor,
-                    shadowElevation = if (isActive) 24.dp else 18.dp,
-                    border = BorderStroke(2.dp, auraColor.copy(alpha = if (isActive) 0.9f else 0.72f)),
-                    modifier = Modifier
-                        .size(212.dp)
-                        .graphicsLayer {
-                            val combined = buttonScale * pressScale
-                            scaleX = combined
-                            scaleY = combined
-                        }
-                        .clip(CircleShape)
-                        .clickable(
-                            interactionSource = interactionSource,
-                            indication = ripple(color = Color.White),
-                            enabled = !isStopping,
-                            onClick = {
-                                if (isActive || isConnecting) {
-                                    onStopTapped()
-                                } else {
-                                    onStartTapped()
-                                }
-                            },
-                        )
-                        .testTag("main_pilot_button"),
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(top = 14.dp),
                 ) {
-                    Box(
+                    OutlinedButton(
+                        onClick = onToggleMute,
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, if (isMuted) Color(0xFFFBBF24) else Color(0xFF334155)),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = if (isMuted) Color(0xFFFDE68A) else Color.White,
+                        ),
                         modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.radialGradient(
-                                    colors = listOf(
-                                        auraColor.copy(alpha = 0.45f + combinedLevel * 0.16f),
-                                        coreColor,
-                                    ),
-                                )
-                            ),
-                        contentAlignment = Alignment.Center,
+                            .heightIn(min = 48.dp)
+                            .testTag("home_mute_button"),
                     ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center,
-                        ) {
-                            PilotMascot(
-                                size = 96.dp,
-                                mood = mascotMood,
-                                audioLevel = combinedLevel,
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            AnimatedContent(
-                                targetState = buttonLabel,
-                                transitionSpec = {
-                                    (fadeIn(tween(200)) + scaleIn(initialScale = 0.9f, animationSpec = tween(200))) togetherWith
-                                        (fadeOut(tween(150)) + scaleOut(targetScale = 0.9f, animationSpec = tween(150)))
-                                },
-                                label = "main_button_label",
-                            ) { text ->
-                                Text(
-                                    text = text,
-                                    style = MaterialTheme.typography.titleLarge.copy(
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = if (isConnecting) 19.sp else 22.sp,
-                                    ),
-                                    color = Color.White,
-                                )
-                            }
-                        }
+                        Icon(
+                            imageVector = if (isMuted) Icons.Default.MicOff else Icons.Default.Mic,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.size(6.dp))
+                        Text(if (isMuted) stringResource(R.string.action_unmute) else stringResource(R.string.action_mute))
+                    }
+
+                    Button(
+                        onClick = onStopTapped,
+                        shape = RoundedCornerShape(50),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFFDC2626),
+                            contentColor = Color.White,
+                        ),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("home_stop_button"),
+                    ) {
+                        Text(stringResource(R.string.action_stop))
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
-
             AnimatedVisibility(
-                visible = isActive || isConnecting,
-                enter = fadeIn(tween(260)) + slideInVertically(tween(260)) { it / 3 },
-                exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { it / 3 },
+                visible = isActive,
+                enter = fadeIn(tween(240)) + scaleIn(initialScale = 0.92f, animationSpec = tween(240)),
+                exit = fadeOut(tween(180)) + scaleOut(targetScale = 0.92f, animationSpec = tween(180)),
             ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                OutlinedButton(
+                    onClick = onGoToHomeScreen,
+                    shape = RoundedCornerShape(50),
+                    border = BorderStroke(1.dp, Color(0xFF334155)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                    modifier = Modifier
+                        .padding(top = 10.dp)
+                        .heightIn(min = 48.dp)
+                        .testTag("go_home_screen_button"),
                 ) {
-                    GlowingStatusPill(
-                        label = statusLabel,
-                        accentColor = statusIndicatorColor,
-                        isPulsing = !isMuted && !isBankingForeground,
-                        pulseDurationMs = if (isConnecting) 850 else 1350,
+                    Icon(
+                        imageVector = Icons.Default.Home,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
                     )
-
-                    AnimatedVisibility(
-                        visible = isActive,
-                        enter = fadeIn(tween(240)) + scaleIn(initialScale = 0.92f, animationSpec = tween(240)),
-                        exit = fadeOut(tween(180)) + scaleOut(targetScale = 0.92f, animationSpec = tween(180)),
-                    ) {
-                        OutlinedButton(
-                            onClick = onGoToHomeScreen,
-                            shape = RoundedCornerShape(50),
-                            border = BorderStroke(1.dp, Color(0xFF334155)),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("go_home_screen_button"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Home,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(modifier = Modifier.size(8.dp))
-                            Text(stringResource(R.string.go_home_hint))
-                        }
-                    }
+                    Spacer(modifier = Modifier.size(8.dp))
+                    Text(stringResource(R.string.go_home_hint))
                 }
             }
 

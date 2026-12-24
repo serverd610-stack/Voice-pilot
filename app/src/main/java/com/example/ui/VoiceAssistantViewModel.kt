@@ -1,12 +1,16 @@
 package com.example.ui
 
+import android.Manifest
 import android.app.Application
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import android.util.Log
 import android.view.WindowManager
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.accessibility.AccessibilityBridge
@@ -16,14 +20,18 @@ import com.example.actions.AssistantActionExecutor
 import com.example.actions.WorkspaceDriver
 import com.example.actions.WorkspaceNote
 import com.example.actions.WorkspaceUiState
+import com.example.ai.GeminiConfigurationException
+import com.example.ai.GeminiConnectionException
 import com.example.ai.GeminiLiveClient
 import com.example.ai.InlineData
 import com.example.ai.InlineDataPart
 import com.example.ai.LiveServerContent
+import com.example.ai.LiveServerError
 import com.example.ai.LiveServerGoAway
 import com.example.ai.LiveServerToolCall
 import com.example.ai.LiveSession
 import com.example.audio.LiveAudioEngine
+import com.example.audio.VoiceAssistantService
 import com.example.overlay.FloatingMascotOverlayController
 import com.example.safety.PendingSafetyConfirmation
 import com.example.safety.PolicyCheckResult
@@ -34,13 +42,9 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -48,6 +52,7 @@ import java.util.UUID
 
 private const val TAG = "VoiceAssistantVM"
 private const val SESSION_MAX_SECONDS = 600 // 10-minute auto-stop
+private const val MAX_RECONNECT_ATTEMPTS = 3
 private const val PREFS_NAME = "voicepilot_prefs"
 private const val KEY_ONBOARDING_DONE = "onboarding_done"
 
@@ -70,6 +75,15 @@ enum class SpeakerRole {
     SYSTEM,
 }
 
+enum class VoiceTurnState {
+    IDLE,
+    LISTENING,
+    THINKING,
+    SPEAKING,
+    ERROR,
+    STOPPED,
+}
+
 data class TranscriptMessage(
     val id: String = UUID.randomUUID().toString(),
     val role: SpeakerRole,
@@ -79,9 +93,10 @@ data class TranscriptMessage(
 
 sealed interface SessionStatus {
     data object Idle : SessionStatus
-    data object Connecting : SessionStatus
+    data class Connecting(val label: String = "Connecting…") : SessionStatus
     data object Active : SessionStatus
     data object Stopping : SessionStatus
+    data class Stopped(val reason: String? = null) : SessionStatus
     data class Error(val message: String) : SessionStatus
 }
 
@@ -118,6 +133,9 @@ class VoiceAssistantViewModel(
     private val _sessionStatus = MutableStateFlow<SessionStatus>(SessionStatus.Idle)
     val sessionStatus: StateFlow<SessionStatus> = _sessionStatus.asStateFlow()
 
+    private val _voiceTurnState = MutableStateFlow(VoiceTurnState.IDLE)
+    val voiceTurnState: StateFlow<VoiceTurnState> = _voiceTurnState.asStateFlow()
+
     private val _selectedVoice = MutableStateFlow(GeminiLiveClient.AVAILABLE_VOICES.first())
     val selectedVoice: StateFlow<String> = _selectedVoice.asStateFlow()
 
@@ -147,21 +165,67 @@ class VoiceAssistantViewModel(
     val isBankingForeground: StateFlow<Boolean> = AccessibilityBridge.isBankingForeground
     val overlayStatusMode: StateFlow<OverlayStatusMode> = AccessibilityBridge.overlayStatusMode
 
-    init {
-        floatingMascotOverlay.startObserving(
-            shouldManageWindow = { Settings.canDrawOverlays(appContext) },
-        )
-        val savedVoice = prefs.getString("selected_voice", null)
-        if (savedVoice in GeminiLiveClient.AVAILABLE_VOICES) {
-            _selectedVoice.value = savedVoice!!
-        }
-    }
-
     private var confirmationDeferred: CompletableDeferred<Boolean>? = null
     private var liveSession: LiveSession? = null
     private var receiveJob: Job? = null
     private var timerJob: Job? = null
     private var screenStreamJob: Job? = null
+    private var reconnectJob: Job? = null
+    private var reconnectAttempt = 0
+    @Volatile
+    private var userRequestedStop = false
+    private var sawUserSpeechThisTurn = false
+
+    init {
+        floatingMascotOverlay.startObserving(
+            shouldManageWindow = { Settings.canDrawOverlays(appContext) },
+        )
+        AccessibilityBridge.registerToggleCallback {
+            toggleVoiceFromOverlay()
+        }
+        val savedVoice = prefs.getString("selected_voice", null)
+        if (savedVoice in GeminiLiveClient.AVAILABLE_VOICES) {
+            _selectedVoice.value = savedVoice!!
+        }
+
+        // Mirror audio energy into the persistent floating holographic arrow
+        viewModelScope.launch {
+            combine(audioEngine.micLevel, audioEngine.speakerLevel) { mic, spk ->
+                maxOf(mic, spk)
+            }.collect { level ->
+                AccessibilityBridge.updateOverlayAudioLevel(level)
+            }
+        }
+
+        // Transition LISTENING -> THINKING once the user finishes speaking a phrase
+        viewModelScope.launch {
+            audioEngine.isUserSpeaking.collect { speaking ->
+                if (_sessionStatus.value !is SessionStatus.Active) return@collect
+                if (audioEngine.isMuted.value) return@collect
+                if (speaking) {
+                    sawUserSpeechThisTurn = true
+                    if (!audioEngine.isAudioPlaying.value && _voiceTurnState.value != VoiceTurnState.LISTENING) {
+                        setTurnState(VoiceTurnState.LISTENING)
+                    }
+                } else if (sawUserSpeechThisTurn && !audioEngine.isAudioPlaying.value) {
+                    sawUserSpeechThisTurn = false
+                    setTurnState(VoiceTurnState.THINKING)
+                }
+            }
+        }
+
+        // Surface foreground microphone service failures explicitly
+        viewModelScope.launch {
+            VoiceAssistantService.lastError.collect { err ->
+                if (!err.isNullOrBlank() &&
+                    (_sessionStatus.value is SessionStatus.Active || _sessionStatus.value is SessionStatus.Connecting)
+                ) {
+                    VoiceAssistantService.clearError()
+                    failSession(err)
+                }
+            }
+        }
+    }
 
     private val workspaceDriver = object : WorkspaceDriver {
         override fun onTap(targetLabel: String, xNorm: Double?, yNorm: Double?): String {
@@ -353,7 +417,7 @@ class VoiceAssistantViewModel(
         requestUserConfirmation = { check, toolName ->
             awaitUserConfirmation(check, toolName)
         },
-        onLogRecorded = { entry -> },
+        onLogRecorded = { _ -> },
     )
 
     val actionLogs: StateFlow<List<ActionLogEntry>> = actionExecutor.actionLogs
@@ -400,7 +464,14 @@ class VoiceAssistantViewModel(
     fun dismissError() {
         if (_sessionStatus.value is SessionStatus.Error) {
             _sessionStatus.value = SessionStatus.Idle
+            setTurnState(VoiceTurnState.IDLE)
         }
+    }
+
+    fun reportPermissionError(message: String) {
+        _sessionStatus.value = SessionStatus.Error(message)
+        setTurnState(VoiceTurnState.ERROR)
+        appendSystemMessage(message)
     }
 
     suspend fun prepareForSignOut() {
@@ -413,9 +484,12 @@ class VoiceAssistantViewModel(
     fun toggleMute() {
         val nextMuted = !audioEngine.isMuted.value
         audioEngine.setMuted(nextMuted)
-        AccessibilityBridge.updateOverlayStatus(
-            if (nextMuted) OverlayStatusMode.MUTED else OverlayStatusMode.LISTENING
-        )
+        if (nextMuted) {
+            AccessibilityBridge.updateOverlayStatus(OverlayStatusMode.MUTED)
+            updateVoiceServiceNotification("Muted")
+        } else if (_sessionStatus.value is SessionStatus.Active) {
+            setTurnState(VoiceTurnState.LISTENING)
+        }
     }
 
     fun requestScreenShareConsent() {
@@ -429,7 +503,7 @@ class VoiceAssistantViewModel(
     fun startScreenShareService(resultCode: Int, data: Intent) {
         _showScreenConsentDialog.value = false
         val intent = ScreenShareService.startIntent(appContext, resultCode, data)
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             appContext.startForegroundService(intent)
         } else {
             appContext.startService(intent)
@@ -437,7 +511,9 @@ class VoiceAssistantViewModel(
     }
 
     fun stopScreenShareService() {
-        appContext.startService(ScreenShareService.stopIntent(appContext))
+        runCatching {
+            appContext.startService(ScreenShareService.stopIntent(appContext))
+        }
     }
 
     fun openOverlaySettings() {
@@ -472,25 +548,51 @@ class VoiceAssistantViewModel(
         appContext.startActivity(intent)
     }
 
+    private fun toggleVoiceFromOverlay() {
+        val current = _sessionStatus.value
+        if (current is SessionStatus.Active || current is SessionStatus.Connecting) {
+            stopSession("Stopped from floating arrow.")
+        } else {
+            startVoiceSession()
+        }
+    }
+
+    fun hasRecordAudioPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(
+            appContext,
+            Manifest.permission.RECORD_AUDIO,
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
     fun startVoiceSession() {
         val current = _sessionStatus.value
         if (current is SessionStatus.Connecting || current is SessionStatus.Active) return
 
+        if (!hasRecordAudioPermission()) {
+            reportPermissionError("Microphone permission is required for real-time voice conversation.")
+            return
+        }
+
+        userRequestedStop = false
+        reconnectAttempt = 0
+        sawUserSpeechThisTurn = false
+        reconnectJob?.cancel()
+        reconnectJob = null
+
         viewModelScope.launch {
-            _sessionStatus.value = SessionStatus.Connecting
+            _sessionStatus.value = SessionStatus.Connecting("Connecting…")
+            setTurnState(VoiceTurnState.THINKING)
             _remainingSeconds.value = SESSION_MAX_SECONDS
             audioEngine.setMuted(false)
+
+            // 1. Start microphone foreground service first so capture remains valid across apps
+            startVoiceForegroundService("Connecting…")
 
             try {
                 val session = geminiLiveClient.connect(_selectedVoice.value)
                 liveSession = session
-                _sessionStatus.value = SessionStatus.Active
-                AccessibilityBridge.setSessionArmed(true) {
-                    stopSession("Session stopped from on-screen Stop button.")
-                }
-                appendSystemMessage("Connected to Gemini 3.8 Live (${_selectedVoice.value}). Auto-stop in 10:00.")
 
-                // 1. Start bidirectional microphone capture
+                // 2. Start bidirectional microphone capture and speaker output
                 audioEngine.start(
                     scope = viewModelScope,
                     onAudioChunk = { pcmBytes ->
@@ -501,47 +603,141 @@ class VoiceAssistantViewModel(
                             )
                         }
                     },
+                    onUserSpeechDuringPlayback = {
+                        viewModelScope.launch {
+                            finalizeStreamingBubble(SpeakerRole.ASSISTANT)
+                            if (!audioEngine.isMuted.value) {
+                                setTurnState(VoiceTurnState.LISTENING)
+                            }
+                        }
+                    },
                     onCaptureError = { err ->
                         viewModelScope.launch {
-                            stopSession(err.localizedMessage ?: "Microphone capture interrupted.")
+                            if (!userRequestedStop) {
+                                failSession(err.localizedMessage ?: "Microphone capture failed unexpectedly.")
+                            }
                         }
-                    }
+                    },
                 )
 
-                // 2. Start receiving Gemini Live audio, transcripts, and tool calls
+                _sessionStatus.value = SessionStatus.Active
+                AccessibilityBridge.setSessionArmed(true) {
+                    stopSession("Session stopped from floating control.")
+                }
+                setTurnState(VoiceTurnState.LISTENING)
+                appendSystemMessage("Connected to Gemini ${GeminiLiveClient.MODEL_NAME} (${_selectedVoice.value}). Listening continuously.")
+
+                // 3. Receive Gemini Live audio, transcripts, tool calls, and errors
                 startReceiving(session)
 
-                // 3. Forward 1 FPS screen-share frames when active
+                // 4. Forward 1 FPS screen-share frames when active
                 startScreenFrameForwarding()
 
-                // 4. Enforce strict 10-minute auto-stop timer
+                // 5. Enforce 10-minute safety auto-stop timer
                 startAutoStopTimer()
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: GeminiConfigurationException) {
+                Log.e(TAG, "Gemini configuration error", e)
+                failSession(e.message ?: "Missing GEMINI_API_KEY configuration.")
+            } catch (e: GeminiConnectionException) {
+                Log.e(TAG, "Gemini connection error", e)
+                failSession(e.message ?: "Could not connect to Gemini Live API.")
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to start Gemini Live session", e)
-                cleanupSessionResources()
-                _sessionStatus.value = SessionStatus.Error(
-                    e.localizedMessage ?: "Could not connect to Gemini Live API."
-                )
+                failSession(e.localizedMessage ?: "Could not start real-time voice session.")
             }
         }
     }
 
-    fun stopSession(errorBanner: String? = null) {
+    fun stopSession(reason: String? = null) {
         if (_sessionStatus.value is SessionStatus.Idle && liveSession == null) return
+        if (_sessionStatus.value is SessionStatus.Stopped && liveSession == null) return
+
+        userRequestedStop = true
+        reconnectJob?.cancel()
+        reconnectJob = null
+
         viewModelScope.launch {
             _sessionStatus.value = SessionStatus.Stopping
             cleanupSessionResources()
             if (isScreenSharing.value) {
                 stopScreenShareService()
             }
-            if (!errorBanner.isNullOrBlank()) {
-                appendSystemMessage(errorBanner)
-            } else {
-                appendSystemMessage("Voice session ended.")
+            val msg = reason?.takeIf { it.isNotBlank() } ?: "Microphone released • Voice session stopped."
+            appendSystemMessage(msg)
+            setTurnState(VoiceTurnState.STOPPED)
+            _sessionStatus.value = SessionStatus.Stopped(msg)
+        }
+    }
+
+    private fun failSession(message: String) {
+        userRequestedStop = true
+        reconnectJob?.cancel()
+        reconnectJob = null
+        viewModelScope.launch {
+            cleanupSessionResources()
+            if (isScreenSharing.value) {
+                stopScreenShareService()
             }
-            _sessionStatus.value = SessionStatus.Idle
+            appendSystemMessage("Error: $message")
+            setTurnState(VoiceTurnState.ERROR)
+            _sessionStatus.value = SessionStatus.Error(message)
+        }
+    }
+
+    private fun scheduleReconnect(reason: String) {
+        if (userRequestedStop) return
+        if (reconnectAttempt >= MAX_RECONNECT_ATTEMPTS) {
+            failSession("Connection lost after $MAX_RECONNECT_ATTEMPTS attempts: $reason")
+            return
+        }
+
+        reconnectAttempt++
+        val attempt = reconnectAttempt
+        val delayMs = when (attempt) {
+            1 -> 1_200L
+            2 -> 2_400L
+            else -> 4_000L
+        }
+
+        reconnectJob?.cancel()
+        reconnectJob = viewModelScope.launch {
+            val oldSession = liveSession
+            liveSession = null
+            receiveJob?.cancel()
+            receiveJob = null
+            if (oldSession != null) {
+                runCatching { oldSession.close() }
+            }
+
+            _sessionStatus.value = SessionStatus.Connecting("Reconnecting ($attempt/$MAX_RECONNECT_ATTEMPTS)…")
+            setTurnState(VoiceTurnState.THINKING)
+            updateVoiceServiceNotification("Reconnecting ($attempt/$MAX_RECONNECT_ATTEMPTS)…")
+            appendSystemMessage("Connection interrupted. Reconnecting ($attempt/$MAX_RECONNECT_ATTEMPTS)…")
+
+            delay(delayMs)
+            if (userRequestedStop) return@launch
+
+            try {
+                val newSession = geminiLiveClient.connect(_selectedVoice.value)
+                liveSession = newSession
+                reconnectAttempt = 0
+                _sessionStatus.value = SessionStatus.Active
+                setTurnState(if (audioEngine.isMuted.value) VoiceTurnState.IDLE else VoiceTurnState.LISTENING)
+                if (audioEngine.isMuted.value) {
+                    AccessibilityBridge.updateOverlayStatus(OverlayStatusMode.MUTED)
+                }
+                appendSystemMessage("Reconnected to Gemini ${GeminiLiveClient.MODEL_NAME}. Listening resumed.")
+                startReceiving(newSession)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: GeminiConfigurationException) {
+                failSession(e.message ?: "Missing GEMINI_API_KEY.")
+            } catch (e: Exception) {
+                Log.w(TAG, "Reconnect attempt $attempt failed", e)
+                scheduleReconnect(e.localizedMessage ?: reason)
+            }
         }
     }
 
@@ -554,14 +750,13 @@ class VoiceAssistantViewModel(
         viewModelScope.launch {
             try {
                 appendFinalMessage(SpeakerRole.USER, trimmed)
+                setTurnState(VoiceTurnState.THINKING)
                 session.send(trimmed)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to send text prompt", e)
-                _sessionStatus.value = SessionStatus.Error(
-                    e.localizedMessage ?: "Failed to send message."
-                )
+                failSession(e.localizedMessage ?: "Failed to send message.")
             }
         }
     }
@@ -614,6 +809,7 @@ class VoiceAssistantViewModel(
     private fun startReceiving(session: LiveSession) {
         receiveJob?.cancel()
         receiveJob = viewModelScope.launch {
+            var sawErrorEvent = false
             try {
                 session.receive().collect { message ->
                     when (message) {
@@ -621,9 +817,12 @@ class VoiceAssistantViewModel(
                             if (message.interrupted) {
                                 audioEngine.clearPlayback()
                                 finalizeStreamingBubble(SpeakerRole.ASSISTANT)
-                                AccessibilityBridge.updateOverlayStatus(
-                                    if (isMuted.value) OverlayStatusMode.MUTED else OverlayStatusMode.LISTENING
-                                )
+                                sawUserSpeechThisTurn = false
+                                if (isMuted.value) {
+                                    AccessibilityBridge.updateOverlayStatus(OverlayStatusMode.MUTED)
+                                } else {
+                                    setTurnState(VoiceTurnState.LISTENING)
+                                }
                             }
 
                             message.inputTranscription?.text?.let { delta ->
@@ -636,29 +835,39 @@ class VoiceAssistantViewModel(
                                 if (delta.isNotEmpty()) {
                                     finalizeStreamingBubble(SpeakerRole.USER)
                                     appendStreamingTranscript(SpeakerRole.ASSISTANT, delta)
+                                    setTurnState(VoiceTurnState.SPEAKING)
                                 }
                             }
 
-                            message.content?.parts
+                            val audioParts = message.content?.parts
                                 ?.filterIsInstance<InlineDataPart>()
-                                ?.forEach { part ->
-                                    if (part.mimeType.startsWith("audio/pcm")) {
-                                        AccessibilityBridge.updateOverlayStatus(OverlayStatusMode.SPEAKING)
-                                        audioEngine.playPcmChunk(part.inlineData)
-                                    }
+                                ?.filter { it.mimeType.startsWith("audio/pcm") }
+                                .orEmpty()
+
+                            if (audioParts.isNotEmpty()) {
+                                finalizeStreamingBubble(SpeakerRole.USER)
+                                setTurnState(VoiceTurnState.SPEAKING)
+                                audioParts.forEach { part ->
+                                    audioEngine.playPcmChunk(part.inlineData)
                                 }
+                            }
 
                             if (message.turnComplete) {
                                 audioEngine.decaySpeakerLevel()
                                 finalizeStreamingBubble(SpeakerRole.USER)
                                 finalizeStreamingBubble(SpeakerRole.ASSISTANT)
-                                AccessibilityBridge.updateOverlayStatus(
-                                    if (isMuted.value) OverlayStatusMode.MUTED else OverlayStatusMode.LISTENING
-                                )
+                                sawUserSpeechThisTurn = false
+                                // Continue listening immediately after every AI response!
+                                if (isMuted.value) {
+                                    AccessibilityBridge.updateOverlayStatus(OverlayStatusMode.MUTED)
+                                } else {
+                                    setTurnState(VoiceTurnState.LISTENING)
+                                }
                             }
                         }
 
                         is LiveServerToolCall -> {
+                            setTurnState(VoiceTurnState.THINKING)
                             val responses = message.functionCalls.map { call ->
                                 actionExecutor.execute(call)
                             }
@@ -668,21 +877,32 @@ class VoiceAssistantViewModel(
                         }
 
                         is LiveServerGoAway -> {
-                            appendSystemMessage("Session nearing server limit (${message.timeLeft} remaining).")
+                            appendSystemMessage("Session nearing server limit (${message.timeLeft}s remaining).")
+                        }
+
+                        is LiveServerError -> {
+                            sawErrorEvent = true
+                            if (message.isFatal) {
+                                failSession(message.message)
+                            } else if (!userRequestedStop) {
+                                scheduleReconnect(message.message)
+                            }
                         }
 
                         else -> Unit
                     }
                 }
+
+                // Channel closed unexpectedly without explicit stop or error event
+                if (!sawErrorEvent && !userRequestedStop && _sessionStatus.value is SessionStatus.Active) {
+                    scheduleReconnect("Gemini Live stream ended unexpectedly.")
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "LiveSession receive loop error", e)
-                if (_sessionStatus.value is SessionStatus.Active) {
-                    cleanupSessionResources()
-                    _sessionStatus.value = SessionStatus.Error(
-                        e.localizedMessage ?: "Live voice connection lost."
-                    )
+                if (!userRequestedStop) {
+                    scheduleReconnect(e.localizedMessage ?: "Live voice connection lost.")
                 }
             }
         }
@@ -721,6 +941,48 @@ class VoiceAssistantViewModel(
             if (isActive && _remainingSeconds.value == 0) {
                 stopSession("Auto-stopped after reaching the 10-minute limit.")
             }
+        }
+    }
+
+    private fun setTurnState(state: VoiceTurnState) {
+        _voiceTurnState.value = state
+        val overlayMode = when (state) {
+            VoiceTurnState.IDLE -> OverlayStatusMode.IDLE
+            VoiceTurnState.LISTENING -> if (audioEngine.isMuted.value) OverlayStatusMode.MUTED else OverlayStatusMode.LISTENING
+            VoiceTurnState.THINKING -> OverlayStatusMode.THINKING
+            VoiceTurnState.SPEAKING -> OverlayStatusMode.SPEAKING
+            VoiceTurnState.ERROR -> OverlayStatusMode.ERROR
+            VoiceTurnState.STOPPED -> OverlayStatusMode.STOPPED
+        }
+        AccessibilityBridge.updateOverlayStatus(overlayMode)
+        if (_sessionStatus.value is SessionStatus.Active) {
+            updateVoiceServiceNotification(overlayMode.label)
+        }
+    }
+
+    private fun startVoiceForegroundService(statusText: String) {
+        runCatching {
+            val intent = VoiceAssistantService.startIntent(appContext, statusText)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                appContext.startForegroundService(intent)
+            } else {
+                appContext.startService(intent)
+            }
+        }.onFailure { err ->
+            Log.e(TAG, "Failed starting VoiceAssistantService", err)
+            failSession(err.localizedMessage ?: "Could not start microphone foreground service.")
+        }
+    }
+
+    private fun updateVoiceServiceNotification(statusText: String) {
+        runCatching {
+            appContext.startService(VoiceAssistantService.updateIntent(appContext, statusText))
+        }
+    }
+
+    private fun stopVoiceForegroundService() {
+        runCatching {
+            appContext.startService(VoiceAssistantService.stopIntent(appContext))
         }
     }
 
@@ -794,6 +1056,7 @@ class VoiceAssistantViewModel(
 
         audioEngine.stop()
         audioEngine.setMuted(false)
+        stopVoiceForegroundService()
 
         val session = liveSession
         liveSession = null
@@ -801,14 +1064,19 @@ class VoiceAssistantViewModel(
             runCatching { session.stopReceiving() }
             runCatching { session.close() }
         }
+        sawUserSpeechThisTurn = false
         _remainingSeconds.value = SESSION_MAX_SECONDS
     }
 
     override fun onCleared() {
+        AccessibilityBridge.registerToggleCallback(null)
         floatingMascotOverlay.stopObserving()
         AccessibilityBridge.setSessionArmed(false, null)
         confirmationDeferred?.complete(false)
+        reconnectJob?.cancel()
         audioEngine.release()
+        stopVoiceForegroundService()
+        geminiLiveClient.shutdown()
         if (isScreenSharing.value) {
             runCatching { stopScreenShareService() }
         }

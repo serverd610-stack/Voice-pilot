@@ -65,6 +65,7 @@ fun VoicePilotApp() {
 
     val appStage by viewModel.appStage.collectAsStateWithLifecycle()
     val sessionStatus by viewModel.sessionStatus.collectAsStateWithLifecycle()
+    val voiceTurnState by viewModel.voiceTurnState.collectAsStateWithLifecycle()
     val selectedVoice by viewModel.selectedVoice.collectAsStateWithLifecycle()
     val remainingSeconds by viewModel.remainingSeconds.collectAsStateWithLifecycle()
     val isMuted by viewModel.isMuted.collectAsStateWithLifecycle()
@@ -102,6 +103,7 @@ fun VoicePilotApp() {
         ) == PackageManager.PERMISSION_GRANTED
         hasOverlayPermission = Settings.canDrawOverlays(context)
         hasAccessibilitySetting = isAccessibilityEnabled || isAccessibilityEnabledInSettings(context)
+        AccessibilityBridge.notifyOverlayPermissionChanged()
     }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
         AccessibilityBridge.setAppInForeground(false)
@@ -114,25 +116,22 @@ fun VoicePilotApp() {
         if (result.resultCode == Activity.RESULT_OK && data != null) {
             viewModel.startScreenShareService(result.resultCode, data)
         }
-        viewModel.startVoiceSession()
     }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) {
-        val mpm = context.getSystemService(MediaProjectionManager::class.java)
-        mediaProjectionLauncher.launch(mpm.createScreenCaptureIntent())
+        viewModel.startVoiceSession()
     }
 
-    fun requestScreenShareAndStart() {
+    fun startVoiceWithNotificationCheck() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED
         ) {
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else {
-            val mpm = context.getSystemService(MediaProjectionManager::class.java)
-            mediaProjectionLauncher.launch(mpm.createScreenCaptureIntent())
+            viewModel.startVoiceSession()
         }
     }
 
@@ -141,7 +140,11 @@ fun VoicePilotApp() {
     ) { granted ->
         hasMicPermission = granted
         if (granted) {
-            requestScreenShareAndStart()
+            startVoiceWithNotificationCheck()
+        } else {
+            viewModel.reportPermissionError(
+                "Microphone permission was denied. Enable Microphone in Settings to talk to Skydive2.0."
+            )
         }
     }
 
@@ -188,6 +191,7 @@ fun VoicePilotApp() {
 
                 AppStage.HOME -> HomeStageScreen(
                     status = sessionStatus,
+                    voiceTurnState = voiceTurnState,
                     isMuted = isMuted,
                     micLevel = micLevel,
                     speakerLevel = speakerLevel,
@@ -206,13 +210,18 @@ fun VoicePilotApp() {
                     firestoreSyncError = null,
                     onStartTapped = {
                         if (hasMicPermission) {
-                            requestScreenShareAndStart()
+                            startVoiceWithNotificationCheck()
                         } else {
                             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                         }
                     },
                     onStopTapped = { viewModel.stopSession() },
                     onToggleMute = viewModel::toggleMute,
+                    onRequestScreenShare = {
+                        val mpm = context.getSystemService(MediaProjectionManager::class.java)
+                        mediaProjectionLauncher.launch(mpm.createScreenCaptureIntent())
+                    },
+                    onStopScreenShare = viewModel::stopScreenShareService,
                     onGoToHomeScreen = viewModel::goToHomeScreen,
                     onDismissError = viewModel::dismissError,
                     onDismissFirestoreError = {},

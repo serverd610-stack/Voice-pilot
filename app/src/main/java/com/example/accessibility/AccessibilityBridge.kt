@@ -12,11 +12,15 @@ data class AccessibilityActionOutcome(
 )
 
 enum class OverlayStatusMode(val label: String) {
+    IDLE("Ready"),
     LISTENING("Listening"),
+    THINKING("Thinking"),
     WORKING("Working"),
     SPEAKING("Speaking"),
     MUTED("Muted"),
     BANKING_BLOCKED("Banking Blocked"),
+    STOPPED("Stopped"),
+    ERROR("Error"),
 }
 
 data class TapTargetPoint(
@@ -44,7 +48,7 @@ interface AccessibilityServiceDelegate {
 
 /**
  * Coordinates between VoiceAssistantViewModel / AssistantActionExecutor,
- * FloatingMascotOverlay, and VoicePilotAccessibilityService.
+ * FloatingMascotOverlay (persistent holographic arrow), and VoicePilotAccessibilityService.
  * Device control stays strictly OFF unless the service is enabled in Android Settings
  * AND a voice session is active.
  */
@@ -52,6 +56,7 @@ object AccessibilityBridge {
 
     private var delegate: AccessibilityServiceDelegate? = null
     private var stopSessionCallback: (() -> Unit)? = null
+    private var toggleSessionCallback: (() -> Unit)? = null
 
     private val _isServiceEnabled = MutableStateFlow(false)
     val isServiceEnabled: StateFlow<Boolean> = _isServiceEnabled.asStateFlow()
@@ -62,14 +67,20 @@ object AccessibilityBridge {
     private val _isAppInForeground = MutableStateFlow(true)
     val isAppInForeground: StateFlow<Boolean> = _isAppInForeground.asStateFlow()
 
+    private val _overlayPermissionRevision = MutableStateFlow(0)
+    val overlayPermissionRevision: StateFlow<Int> = _overlayPermissionRevision.asStateFlow()
+
     private val _foregroundPackage = MutableStateFlow<String?>(null)
     val foregroundPackage: StateFlow<String?> = _foregroundPackage.asStateFlow()
 
     private val _isBankingForeground = MutableStateFlow(false)
     val isBankingForeground: StateFlow<Boolean> = _isBankingForeground.asStateFlow()
 
-    private val _overlayStatusMode = MutableStateFlow(OverlayStatusMode.LISTENING)
+    private val _overlayStatusMode = MutableStateFlow(OverlayStatusMode.IDLE)
     val overlayStatusMode: StateFlow<OverlayStatusMode> = _overlayStatusMode.asStateFlow()
+
+    private val _overlayAudioLevel = MutableStateFlow(0f)
+    val overlayAudioLevel: StateFlow<Float> = _overlayAudioLevel.asStateFlow()
 
     private val _tapTargetEvent = MutableStateFlow<TapTargetPoint?>(null)
     val tapTargetEvent: StateFlow<TapTargetPoint?> = _tapTargetEvent.asStateFlow()
@@ -92,13 +103,30 @@ object AccessibilityBridge {
         _isBankingForeground.value = false
     }
 
+    fun registerToggleCallback(onToggle: (() -> Unit)?) {
+        toggleSessionCallback = onToggle
+    }
+
+    fun notifyOverlayPermissionChanged() {
+        _overlayPermissionRevision.value = _overlayPermissionRevision.value + 1
+    }
+
+    fun updateOverlayAudioLevel(level: Float) {
+        _overlayAudioLevel.value = level.coerceIn(0f, 1f)
+    }
+
     fun setSessionArmed(armed: Boolean, onStopRequested: (() -> Unit)? = null) {
         _isSessionArmed.value = armed
         stopSessionCallback = if (armed) onStopRequested else null
         if (!armed) {
-            _overlayStatusMode.value = OverlayStatusMode.LISTENING
+            _overlayAudioLevel.value = 0f
             _tapTargetEvent.value = null
             _isTapExecuting.value = false
+            if (_overlayStatusMode.value != OverlayStatusMode.ERROR &&
+                _overlayStatusMode.value != OverlayStatusMode.STOPPED
+            ) {
+                _overlayStatusMode.value = OverlayStatusMode.IDLE
+            }
         }
         delegate?.updateSessionOverlay(armed, _isBankingForeground.value)
         if (!armed) {
@@ -112,7 +140,7 @@ object AccessibilityBridge {
     }
 
     fun updateOverlayStatus(mode: OverlayStatusMode) {
-        if (_isBankingForeground.value && mode != OverlayStatusMode.WORKING) {
+        if (_isBankingForeground.value && _isSessionArmed.value && mode != OverlayStatusMode.WORKING) {
             _overlayStatusMode.value = OverlayStatusMode.BANKING_BLOCKED
         } else {
             _overlayStatusMode.value = mode
@@ -128,19 +156,33 @@ object AccessibilityBridge {
         _isTapExecuting.value = false
     }
 
+    fun triggerToggleFromOverlay() {
+        val cb = toggleSessionCallback
+        if (cb != null) {
+            cb.invoke()
+        } else if (_isSessionArmed.value) {
+            triggerStopFromOverlay()
+        }
+    }
+
     fun triggerStopFromOverlay() {
         val cb = stopSessionCallback
         setSessionArmed(false, null)
+        _overlayStatusMode.value = OverlayStatusMode.STOPPED
         cb?.invoke()
     }
 
     fun updateForegroundPackage(packageName: String?, bankingBlocked: Boolean) {
         _foregroundPackage.value = packageName
         _isBankingForeground.value = bankingBlocked
-        if (bankingBlocked) {
+        if (bankingBlocked && _isSessionArmed.value) {
             _overlayStatusMode.value = OverlayStatusMode.BANKING_BLOCKED
-        } else if (_overlayStatusMode.value == OverlayStatusMode.BANKING_BLOCKED) {
-            _overlayStatusMode.value = OverlayStatusMode.LISTENING
+        } else if (!bankingBlocked && _overlayStatusMode.value == OverlayStatusMode.BANKING_BLOCKED) {
+            _overlayStatusMode.value = if (_isSessionArmed.value) {
+                OverlayStatusMode.LISTENING
+            } else {
+                OverlayStatusMode.IDLE
+            }
         }
         delegate?.updateSessionOverlay(_isSessionArmed.value, bankingBlocked)
     }

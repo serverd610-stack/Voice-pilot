@@ -42,6 +42,15 @@
     <string name="screen_share_channel_desc">Active when VoicePilot shares your screen with Gemini Live</string>
     <string name="screen_share_notif_title">VoicePilot Screen Sharing Active</string>
     <string name="screen_share_notif_text">Sharing display at 1 FPS. Tap Stop to end immediately.</string>
+    <string name="voice_service_channel_name">Live Voice Assistant</string>
+    <string name="voice_service_channel_desc">Active while Skydive2.0 microphone is listening in real time</string>
+    <string name="voice_service_notif_title">skydive2.0 Voice Active</string>
+    <string name="status_idle">Idle • Tap Arrow to talk</string>
+    <string name="status_thinking">Thinking</string>
+    <string name="status_stopped">Stopped • Microphone released</string>
+    <string name="status_error">Error</string>
+    <string name="status_reconnecting">Reconnecting…</string>
+    <string name="floating_arrow_cd">Toggle Skydive voice conversation</string>
 
     <!-- Onboarding & Guided Setup -->
     <string name="pouch_drag_hint">Drag blue dot to open</string>
