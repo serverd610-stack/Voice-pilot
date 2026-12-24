@@ -16,6 +16,7 @@ import com.example.actions.AssistantActionExecutor
 import com.example.actions.WorkspaceDriver
 import com.example.actions.WorkspaceNote
 import com.example.actions.WorkspaceUiState
+import com.example.ai.FirebaseConfigurationException
 import com.example.ai.GeminiLiveClient
 import com.example.audio.LiveAudioEngine
 import com.example.overlay.FloatingMascotOverlayController
@@ -86,7 +87,7 @@ class VoiceAssistantViewModel(application: Application) : AndroidViewModel(appli
 
     private val appContext = application.applicationContext
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    private val geminiLiveClient = GeminiLiveClient()
+    private val geminiLiveClient = GeminiLiveClient(appContext)
     private val audioEngine = LiveAudioEngine(appContext)
     private val floatingMascotOverlay = FloatingMascotOverlayController(
         context = appContext,
@@ -486,6 +487,12 @@ class VoiceAssistantViewModel(application: Application) : AndroidViewModel(appli
                 startAutoStopTimer()
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: FirebaseConfigurationException) {
+                Log.e(TAG, "Firebase is not configured for Gemini Live session", e)
+                cleanupSessionResources()
+                _sessionStatus.value = SessionStatus.Error(
+                    e.message ?: "Firebase configuration is missing. Verify google-services.json."
+                )
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to start Gemini Live session", e)
                 cleanupSessionResources()

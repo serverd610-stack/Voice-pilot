@@ -1,5 +1,6 @@
 package com.example.ai
 
+import android.content.Context
 import com.example.actions.AssistantTools
 import com.google.firebase.Firebase
 import com.google.firebase.ai.LiveGenerativeModel
@@ -16,7 +17,10 @@ import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.liveGenerationConfig
 
 @OptIn(PublicPreviewAPI::class)
-class GeminiLiveClient {
+class GeminiLiveClient(
+    context: Context,
+) {
+    private val appContext: Context = context.applicationContext ?: context
 
     companion object {
         const val MODEL_NAME = "gemini-3.8-live"
@@ -50,7 +54,8 @@ class GeminiLiveClient {
     }
 
     fun createLiveModel(voiceName: String): LiveGenerativeModel {
-        return Firebase.ai(backend = GenerativeBackend.googleAI()).liveModel(
+        val firebaseApp = FirebaseInitializer.ensureInitialized(appContext)
+        return Firebase.ai(app = firebaseApp, backend = GenerativeBackend.googleAI()).liveModel(
             modelName = MODEL_NAME,
             generationConfig = liveGenerationConfig {
                 responseModality = ResponseModality.AUDIO
