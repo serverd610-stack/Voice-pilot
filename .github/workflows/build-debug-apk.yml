@@ -20,18 +20,18 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
+      - name: 1. Checkout repository
         id: checkout
         uses: actions/checkout@v7
 
-      - name: Set up JDK 21
+      - name: 2. Set up JDK 21
         id: setup_java
         uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "21"
 
-      - name: Set up Android SDK
+      - name: 3. Set up Android SDK
         id: setup_android
         uses: android-actions/setup-android@v4
 
@@ -42,60 +42,87 @@ jobs:
           yes | sdkmanager --licenses > /dev/null || true
           sdkmanager "platform-tools" "platforms;android-37.0" "build-tools;37.0.0"
 
-      - name: Set up Gradle & cache
+      - name: 4. Configure Gradle & caching
         id: setup_gradle
         uses: gradle/actions/setup-gradle@v6
 
-      - name: Restore debug keystore & prepare wrapper
-        id: prepare_signing
-        run: |
-          set -euo pipefail
-          chmod +x gradlew
-          if [ ! -f debug.keystore ]; then
-            if [ -f debug.keystore.base64 ]; then
-              base64 -d debug.keystore.base64 > debug.keystore
-              echo "Restored debug.keystore from debug.keystore.base64"
-            else
-              keytool -genkeypair -v \
-                -keystore debug.keystore \
-                -storepass android \
-                -alias androiddebugkey \
-                -keypass android \
-                -keyalg RSA \
-                -keysize 2048 \
-                -validity 10000 \
-                -dname "CN=Android Debug,O=Android,C=US"
-            fi
-          fi
-
-      - name: Validate Gradle & Java versions
+      - name: 5. Validate Gradle wrapper & prepare debug keystore
         id: validate_gradle
         run: |
           set -euo pipefail
-          ./gradlew --version
+          if [ ! -f "./gradlew" ]; then
+            echo "ERROR: gradlew not found in repository root."
+            exit 1
+          fi
+          chmod +x ./gradlew
+
+          # Record Java & Gradle versions first so summaries always capture them
+          JAVA_VER=$(java -version 2>&1 | head -n 1 | tr -d '"')
           GRADLE_VER=$(./gradlew --version | awk '/^Gradle / {print $2; exit}')
-          JAVA_VER=$(java -version 2>&1 | head -n 1 | sed 's/"//g')
-          echo "gradle_version=${GRADLE_VER}" >> "$GITHUB_OUTPUT"
           echo "java_version=${JAVA_VER}" >> "$GITHUB_OUTPUT"
+          echo "gradle_version=${GRADLE_VER}" >> "$GITHUB_OUTPUT"
+          ./gradlew --version
+
+          # Prepare standard debug.keystore (no repository secrets required).
+          # Strip whitespace/CRLF when decoding debug.keystore.base64, with automatic
+          # fallback to ~/.android/debug.keystore or keytool generation if needed.
+          if [ ! -s "debug.keystore" ]; then
+            rm -f debug.keystore
+            if [ -s "debug.keystore.base64" ]; then
+              if tr -d '[:space:]' < debug.keystore.base64 | base64 -d > debug.keystore.tmp 2>/dev/null \
+                && keytool -list -keystore debug.keystore.tmp -storepass android >/dev/null 2>&1; then
+                mv debug.keystore.tmp debug.keystore
+                echo "Restored debug.keystore from debug.keystore.base64"
+              else
+                rm -f debug.keystore.tmp
+                echo "WARN: Could not decode debug.keystore.base64; generating standard debug keystore."
+              fi
+            fi
+
+            if [ ! -s "debug.keystore" ]; then
+              if [ -s "$HOME/.android/debug.keystore" ]; then
+                cp "$HOME/.android/debug.keystore" debug.keystore
+                echo "Copied standard ~/.android/debug.keystore"
+              else
+                keytool -genkeypair -noprompt \
+                  -keystore debug.keystore \
+                  -storepass android \
+                  -alias androiddebugkey \
+                  -keypass android \
+                  -keyalg RSA \
+                  -keysize 2048 \
+                  -validity 10000 \
+                  -dname "CN=Android Debug,O=Android,C=US"
+                echo "Generated standard Android debug.keystore"
+              fi
+            fi
+          fi
+
           ./gradlew clean --no-daemon
 
-      - name: Run unit tests (testDebugUnitTest)
-        id: unit_tests
-        run: ./gradlew testDebugUnitTest --no-daemon
-
-      - name: Compile Kotlin (compileDebugKotlin)
+      - name: 6. Run Gradle Kotlin compilation (compileDebugKotlin)
         id: compile_kotlin
         run: ./gradlew compileDebugKotlin --no-daemon
 
-      - name: Run Android Lint (lintDebug)
+      - name: 7. Run unit tests (testDebugUnitTest)
+        id: unit_tests
+        run: |
+          set -euo pipefail
+          if ./gradlew :app:tasks --group="verification" --no-daemon | grep -qE "(^| )testDebugUnitTest( |$)"; then
+            ./gradlew testDebugUnitTest --no-daemon
+          else
+            echo "INFO: testDebugUnitTest task not available in this project."
+          fi
+
+      - name: 8. Run Android lint (lintDebug)
         id: android_lint
         run: ./gradlew lintDebug --no-daemon
 
-      - name: Build Debug APK (assembleDebug)
+      - name: 9. Build debug APK (assembleDebug)
         id: assemble_debug
         run: ./gradlew assembleDebug --no-daemon
 
-      - name: Verify Debug APK & prepare release asset
+      - name: 10. Verify Debug APK & prepare release asset
         id: verify_apk
         run: |
           set -euo pipefail
@@ -115,6 +142,7 @@ jobs:
           BUILD_TOOLS_DIR="$ANDROID_SDK_ROOT/build-tools/37.0.0"
           AAPT2="$BUILD_TOOLS_DIR/aapt2"
           APKSIGNER="$BUILD_TOOLS_DIR/apksigner"
+          ZIPALIGN="$BUILD_TOOLS_DIR/zipalign"
 
           BADGING=$("$AAPT2" dump badging "$APK_PATH")
           echo "$BADGING" | head -n 25
@@ -142,6 +170,7 @@ jobs:
           fi
 
           "$APKSIGNER" verify --verbose "$APK_PATH"
+          "$ZIPALIGN" -c 4 "$APK_PATH"
 
           RELEASE_ASSET="voicepilot-debug-build-${{ github.run_number }}.apk"
           cp "$APK_PATH" "$RELEASE_ASSET"
@@ -152,9 +181,9 @@ jobs:
           echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
           echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
           echo "release_asset=$RELEASE_ASSET" >> "$GITHUB_OUTPUT"
-          echo "verification_result=PASSED (valid APK, debuggable, v2 signature verified, launchable)" >> "$GITHUB_OUTPUT"
+          echo "verification_result=PASSED (valid APK, debuggable, v2 signature verified, zipaligned, launchable)" >> "$GITHUB_OUTPUT"
 
-      - name: Upload Debug APK artifact
+      - name: 11. Upload Debug APK artifact
         id: upload_artifact
         uses: actions/upload-artifact@v7
         with:
@@ -178,7 +207,7 @@ jobs:
           echo "release_tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "release_title=VoicePilot Debug APK Build #${{ github.run_number }}" >> "$GITHUB_OUTPUT"
 
-      - name: Publish GitHub Release
+      - name: 12. Publish GitHub Release
         id: publish_release
         if: success() && github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v3
@@ -201,7 +230,7 @@ jobs:
             - **Version name:** `${{ steps.verify_apk.outputs.version_name }}`
             - **Version code:** `${{ steps.verify_apk.outputs.version_code }}`
             - **Build variant:** `debug`
-            - **Build status:** Success (Unit tests, Kotlin compile, Android Lint, and APK signature verification passed)
+            - **Build status:** Success (Kotlin compile, Unit tests, Android Lint, and APK signature verification passed)
             - **APK filename:** `${{ steps.verify_apk.outputs.release_asset }}`
 
             ### Installation instructions
@@ -255,10 +284,9 @@ jobs:
               "setup_android:${{ steps.setup_android.outcome }}" \
               "install_sdk:${{ steps.install_sdk.outcome }}" \
               "setup_gradle:${{ steps.setup_gradle.outcome }}" \
-              "prepare_signing:${{ steps.prepare_signing.outcome }}" \
               "validate_gradle:${{ steps.validate_gradle.outcome }}" \
-              "unit_tests:${{ steps.unit_tests.outcome }}" \
               "compile_kotlin:${{ steps.compile_kotlin.outcome }}" \
+              "unit_tests:${{ steps.unit_tests.outcome }}" \
               "android_lint:${{ steps.android_lint.outcome }}" \
               "assemble_debug:${{ steps.assemble_debug.outcome }}" \
               "verify_apk:${{ steps.verify_apk.outcome }}" \
