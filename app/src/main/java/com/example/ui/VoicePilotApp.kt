@@ -19,16 +19,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
-import androidx.credentials.CredentialManager
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -36,68 +33,28 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import com.example.R
 import com.example.accessibility.AccessibilityBridge
-import com.example.auth.AuthScreen
-import com.example.auth.authStateFlow
-import com.example.auth.signOutFromApp
-import com.example.data.PilotFirestoreRepository
 import com.example.ui.components.GuidedSetupScreen
 import com.example.ui.components.HolographicPouchScreen
 import com.example.ui.components.HomeStageScreen
 import com.example.ui.components.MascotWelcomeScreen
 import com.example.ui.components.SafetyConfirmationDialog
 import com.example.ui.components.isAccessibilityEnabledInSettings
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
-import com.google.firebase.firestore.FirebaseFirestore
 
 @Composable
 fun VoicePilotApp() {
-    val auth = remember { Firebase.auth }
-    val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
-    val user = currentUser
-
-    if (user == null) {
-        AuthScreen(
-            onAuthSuccess = { /* AuthStateListener updates currentUser reactively */ },
-        )
-    } else {
-        val uid = user.uid
-        key(uid) {
-            AuthenticatedVoicePilotApp(
-                currentUserId = uid,
-                userDisplayName = user.displayName,
-                userEmail = user.email,
-            )
-        }
-    }
-}
-
-@Composable
-private fun AuthenticatedVoicePilotApp(
-    currentUserId: String,
-    userDisplayName: String?,
-    userEmail: String?,
-) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
 
     val viewModel: VoiceAssistantViewModel = viewModel(
-        key = currentUserId,
         factory = viewModelFactory {
             initializer {
                 val app = checkNotNull(this[APPLICATION_KEY]) {
                     "APPLICATION_KEY missing from CreationExtras"
                 }
-                val databaseId = app.getString(R.string.firestore_database_id)
-                val db = FirebaseFirestore.getInstance(databaseId)
                 VoiceAssistantViewModel(
                     application = app,
-                    firestoreRepository = PilotFirestoreRepository(db),
-                    currentUserId = currentUserId,
-                    userDisplayName = userDisplayName,
+                    currentUserId = "local_user",
+                    userDisplayName = "Pilot User",
                 )
             }
         },
@@ -117,7 +74,6 @@ private fun AuthenticatedVoicePilotApp(
     val transcripts by viewModel.transcripts.collectAsStateWithLifecycle()
     val actionLogs by viewModel.actionLogs.collectAsStateWithLifecycle()
     val pendingConfirmation by viewModel.pendingConfirmation.collectAsStateWithLifecycle()
-    val firestoreError by viewModel.firestoreError.collectAsStateWithLifecycle()
 
     var hasMicPermission by remember {
         mutableStateOf(
@@ -132,7 +88,6 @@ private fun AuthenticatedVoicePilotApp(
         mutableStateOf(isAccessibilityEnabledInSettings(context))
     }
 
-    // Track foreground vs background so the small floating mascot overlay stays visible over other apps
     LifecycleEventEffect(Lifecycle.Event.ON_START) {
         AccessibilityBridge.setAppInForeground(true)
     }
@@ -156,7 +111,6 @@ private fun AuthenticatedVoicePilotApp(
         if (result.resultCode == Activity.RESULT_OK && data != null) {
             viewModel.startScreenShareService(result.resultCode, data)
         }
-        // Proceed into Connecting... -> active voice (with screen share active if granted)
         viewModel.startVoiceSession()
     }
 
@@ -241,9 +195,9 @@ private fun AuthenticatedVoicePilotApp(
                     selectedVoice = selectedVoice,
                     transcripts = transcripts,
                     actionLogs = actionLogs,
-                    userDisplayName = userDisplayName,
-                    userEmail = userEmail,
-                    firestoreSyncError = firestoreError,
+                    userDisplayName = "Pilot User",
+                    userEmail = null,
+                    firestoreSyncError = null,
                     onStartTapped = {
                         if (hasMicPermission) {
                             requestScreenShareAndStart()
@@ -255,7 +209,7 @@ private fun AuthenticatedVoicePilotApp(
                     onToggleMute = viewModel::toggleMute,
                     onGoToHomeScreen = viewModel::goToHomeScreen,
                     onDismissError = viewModel::dismissError,
-                    onDismissFirestoreError = viewModel::dismissFirestoreError,
+                    onDismissFirestoreError = {},
                     onSelectVoice = viewModel::selectVoice,
                     onOpenMicPermission = {
                         micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
@@ -263,13 +217,7 @@ private fun AuthenticatedVoicePilotApp(
                     onOpenOverlaySettings = viewModel::openOverlaySettings,
                     onOpenAccessibilitySettings = viewModel::openAccessibilitySettings,
                     onReplayIntro = viewModel::replayIntro,
-                    onSignOut = {
-                        signOutFromApp(
-                            credentialManager = credentialManager,
-                            scope = scope,
-                            onBeforeSignOut = { viewModel.prepareForSignOut() },
-                        )
-                    },
+                    onSignOut = {},
                 )
             }
         }

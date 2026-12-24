@@ -24,90 +24,6 @@ jobs:
         id: checkout
         uses: actions/checkout@v7
 
-      - name: Prepare Firebase google-services.json
-        id: prepare_google_services
-        env:
-          FIREBASE_GOOGLE_SERVICES_JSON: ${{ secrets.FIREBASE_GOOGLE_SERVICES_JSON }}
-        run: |
-          set -euo pipefail
-          set +x
-
-          python3 - <<'PY'
-          import base64, json, os, sys
-
-          TARGET_PATH = os.path.join("app", "google-services.json")
-          ROOT_FALLBACK_PATH = "google-services.json"
-          EXPECTED_PACKAGE = "com.aistudio.voicepilot.krmxqv"
-
-          def validate_payload(raw_bytes: bytes, source_label: str) -> None:
-              try:
-                  data = json.loads(raw_bytes.decode("utf-8"))
-              except Exception:
-                  print(f"ERROR: {source_label} is not valid UTF-8 JSON.")
-                  sys.exit(1)
-
-              if not isinstance(data, dict):
-                  print(f"ERROR: {source_label} must be a JSON object.")
-                  sys.exit(1)
-
-              project_id = data.get("project_info", {}).get("project_id")
-              if not isinstance(project_id, str) or not project_id.strip():
-                  print(f"ERROR: {source_label} is missing project_info.project_id.")
-                  sys.exit(1)
-
-              clients = data.get("client", [])
-              packages = [
-                  c.get("client_info", {}).get("android_client_info", {}).get("package_name")
-                  for c in clients if isinstance(c, dict)
-              ]
-              if EXPECTED_PACKAGE not in packages:
-                  print(f"ERROR: {source_label} does not contain Android package '{EXPECTED_PACKAGE}'.")
-                  sys.exit(1)
-
-          secret_raw = os.environ.get("FIREBASE_GOOGLE_SERVICES_JSON", "").strip()
-          if secret_raw:
-              try:
-                  if secret_raw.startswith("{"):
-                      decoded = secret_raw.encode("utf-8")
-                  else:
-                      compact = "".join(secret_raw.split())
-                      decoded = base64.b64decode(compact, validate=True)
-              except Exception:
-                  print("ERROR: FIREBASE_GOOGLE_SERVICES_JSON could not be Base64-decoded.")
-                  sys.exit(1)
-
-              validate_payload(decoded, "FIREBASE_GOOGLE_SERVICES_JSON")
-              os.makedirs("app", exist_ok=True)
-              with open(TARGET_PATH, "wb") as f:
-                  f.write(decoded)
-              os.chmod(TARGET_PATH, 0o600)
-              print(f"Decoded and verified {TARGET_PATH} from FIREBASE_GOOGLE_SERVICES_JSON for {EXPECTED_PACKAGE}.")
-              sys.exit(0)
-
-          if os.path.isfile(TARGET_PATH) and os.path.getsize(TARGET_PATH) > 0:
-              with open(TARGET_PATH, "rb") as f:
-                  validate_payload(f.read(), TARGET_PATH)
-              print(f"Verified existing {TARGET_PATH} for {EXPECTED_PACKAGE}.")
-              sys.exit(0)
-
-          if os.path.isfile(ROOT_FALLBACK_PATH) and os.path.getsize(ROOT_FALLBACK_PATH) > 0:
-              with open(ROOT_FALLBACK_PATH, "rb") as f:
-                  raw_bytes = f.read()
-              validate_payload(raw_bytes, ROOT_FALLBACK_PATH)
-              os.makedirs("app", exist_ok=True)
-              with open(TARGET_PATH, "wb") as f:
-                  f.write(raw_bytes)
-              os.chmod(TARGET_PATH, 0o600)
-              print(f"Copied and verified {TARGET_PATH} from repository root for {EXPECTED_PACKAGE}.")
-              sys.exit(0)
-
-          print("ERROR: Missing Firebase configuration (app/google-services.json) and GitHub Actions secret FIREBASE_GOOGLE_SERVICES_JSON is not set.")
-          print("To configure GitHub Actions:")
-          print("  1. Base64-encode your app/google-services.json (e.g. 'base64 -w 0 app/google-services.json').")
-          print("  2. Add a repository secret named FIREBASE_GOOGLE_SERVICES_JSON in GitHub -> Settings -> Secrets and variables -> Actions.")
-          sys.exit(1)
-          PY
-
       - name: 2. Set up JDK 21
         id: setup_java
         uses: actions/setup-java@v6
@@ -287,12 +203,6 @@ jobs:
 
           "$APKSIGNER" verify --verbose "$APK_PATH"
           "$ZIPALIGN" -c 4 "$APK_PATH"
-          RESOURCES=$("$AAPT2" dump resources "$APK_PATH")
-          if ! echo "$RESOURCES" | grep -q "string/google_app_id" || ! echo "$RESOURCES" | grep -q "string/project_id"; then
-            echo "ERROR: Compiled APK is missing Firebase Google Services resources."
-            exit 1
-          fi
-          echo "Verified Firebase Google Services resources are compiled into APK."
 
           RELEASE_ASSET="voicepilot-debug-build-${{ github.run_number }}.apk"
           cp "$APK_PATH" "$RELEASE_ASSET"
@@ -402,7 +312,6 @@ jobs:
             FAILED_STEPS=""
             for pair in \
               "checkout:${{ steps.checkout.outcome }}" \
-              "prepare_google_services:${{ steps.prepare_google_services.outcome }}" \
               "setup_java:${{ steps.setup_java.outcome }}" \
               "setup_android:${{ steps.setup_android.outcome }}" \
               "install_sdk:${{ steps.install_sdk.outcome }}" \

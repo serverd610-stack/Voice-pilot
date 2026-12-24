@@ -146,6 +146,21 @@ class LiveSession(private val voiceName: String) {
         webSocket?.send(json)
     }
 
+    fun sendFunctionResponse(responses: List<FunctionResponsePart>) {
+        if (closed.get()) return
+        val responsesJson = responses.joinToString(",") { resp ->
+            """{"name":"${resp.name}","response":${resp.response},"id":"${resp.id}"}"""
+        }
+        val json = """
+            {
+              "toolResponse": {
+                "functionResponses": [$responsesJson]
+              }
+            }
+        """.trimIndent()
+        webSocket?.send(json)
+    }
+
     fun receive(): Flow<Any> = messageChannel.receiveAsFlow()
 
     fun handleIncomingMessage(jsonText: String) {
@@ -162,6 +177,10 @@ class LiveSession(private val voiceName: String) {
         } catch (e: Exception) {
             Log.e(TAG, "Error handling incoming message", e)
         }
+    }
+
+    fun stopReceiving() {
+        messageChannel.close()
     }
 
     fun close() {

@@ -1,17 +1,16 @@
 package com.example.ai
 
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 
 data class InlineData(val data: ByteArray, val mimeType: String)
 data class Transcription(val text: String)
 interface Part
 data class InlineDataPart(val mimeType: String, val inlineData: ByteArray) : Part
-data class FunctionCall(val name: String, val args: Map<String, Any>, val id: String)
-data class FunctionCallPart(val name: String, val args: Map<String, Any>, val id: String)
-data class FunctionResponsePart(val name: String, val response: Map<String, Any>, val id: String)
+data class FunctionCallPart(val name: String, val args: Map<String, JsonElement>, val id: String)
+data class FunctionResponsePart(val name: String, val response: JsonObject, val id: String)
 
-data class LiveServerToolCall(val functionCalls: List<FunctionCall>) : Part
+data class LiveServerToolCall(val functionCalls: List<FunctionCallPart>) : Part
 data class LiveServerContent(
     val interrupted: Boolean,
     val inputTranscription: Transcription?,

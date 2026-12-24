@@ -77,7 +77,7 @@
     <!-- Authentication & Cloud Sync -->
     <string name="auth_sign_in_google">Sign in with Google</string>
     <string name="auth_subtitle">Sign in with Google to sync your Pilot voice preferences and safety audit logs securely.</string>
-    <string name="auth_privacy_note">Your settings and safety logs are isolated to your Google account in Firebase Firestore.</string>
+    <string name="auth_privacy_note">Your settings and safety logs are stored locally on your device.</string>
     <string name="action_sign_out">Sign out</string>
     <string name="settings_account">Signed-in account</string>
 </resources>

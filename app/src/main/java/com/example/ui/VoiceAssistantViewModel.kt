@@ -16,26 +16,19 @@ import com.example.actions.AssistantActionExecutor
 import com.example.actions.WorkspaceDriver
 import com.example.actions.WorkspaceNote
 import com.example.actions.WorkspaceUiState
-import com.example.ai.FirebaseConfigurationException
 import com.example.ai.GeminiLiveClient
+import com.example.ai.InlineData
+import com.example.ai.InlineDataPart
+import com.example.ai.LiveServerContent
+import com.example.ai.LiveServerGoAway
+import com.example.ai.LiveServerToolCall
+import com.example.ai.LiveSession
 import com.example.audio.LiveAudioEngine
-import com.example.data.FirestoreUiState
-import com.example.data.PersistedActionLog
-import com.example.data.PilotFirestoreRepository
-import com.example.data.UserSettings
 import com.example.overlay.FloatingMascotOverlayController
 import com.example.safety.PendingSafetyConfirmation
 import com.example.safety.PolicyCheckResult
 import com.example.screen.ScreenShareBus
 import com.example.screen.ScreenShareService
-import com.google.firebase.ai.type.InlineData
-import com.google.firebase.ai.type.InlineDataPart
-import com.google.firebase.ai.type.LiveServerContent
-import com.google.firebase.ai.type.LiveServerGoAway
-import com.google.firebase.ai.type.LiveServerToolCall
-import com.google.firebase.ai.type.LiveSession
-import com.google.firebase.ai.type.PublicPreviewAPI
-import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
@@ -92,11 +85,9 @@ sealed interface SessionStatus {
     data class Error(val message: String) : SessionStatus
 }
 
-@OptIn(PublicPreviewAPI::class)
 class VoiceAssistantViewModel(
     application: Application,
-    private val firestoreRepository: PilotFirestoreRepository,
-    private val currentUserId: String,
+    private val currentUserId: String = "local_user",
     private val userDisplayName: String? = null,
 ) : AndroidViewModel(application) {
 
@@ -145,9 +136,6 @@ class VoiceAssistantViewModel(
     private val _showScreenConsentDialog = MutableStateFlow(false)
     val showScreenConsentDialog: StateFlow<Boolean> = _showScreenConsentDialog.asStateFlow()
 
-    private val _firestoreError = MutableStateFlow<String?>(null)
-    val firestoreError: StateFlow<String?> = _firestoreError.asStateFlow()
-
     val isMuted: StateFlow<Boolean> = audioEngine.isMuted
     val micLevel: StateFlow<Float> = audioEngine.micLevel
     val speakerLevel: StateFlow<Float> = audioEngine.speakerLevel
@@ -159,82 +147,13 @@ class VoiceAssistantViewModel(
     val isBankingForeground: StateFlow<Boolean> = AccessibilityBridge.isBankingForeground
     val overlayStatusMode: StateFlow<OverlayStatusMode> = AccessibilityBridge.overlayStatusMode
 
-    val userSettingsState: StateFlow<FirestoreUiState<UserSettings?>> =
-        firestoreRepository.observeUserSettings(currentUserId)
-            .map<UserSettings?, FirestoreUiState<UserSettings?>> { FirestoreUiState.Success(it) }
-            .catch { error ->
-                val firestoreException = generateSequence(error) { it.cause }
-                    .filterIsInstance<FirebaseFirestoreException>()
-                    .firstOrNull()
-                if (firestoreException == null && error is CancellationException) throw error
-                val rootError = firestoreException ?: error
-                Log.w(TAG, "Error observing user settings", rootError)
-                emit(FirestoreUiState.Error(rootError.message ?: "Failed to sync settings"))
-            }
-            .stateIn(
-                scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(5_000L),
-                initialValue = FirestoreUiState.Loading,
-            )
-
-    private val persistedActionLogsState: StateFlow<FirestoreUiState<List<PersistedActionLog>>> =
-        firestoreRepository.observeActionLogs(currentUserId)
-            .map<List<PersistedActionLog>, FirestoreUiState<List<PersistedActionLog>>> {
-                FirestoreUiState.Success(it)
-            }
-            .catch { error ->
-                val firestoreException = generateSequence(error) { it.cause }
-                    .filterIsInstance<FirebaseFirestoreException>()
-                    .firstOrNull()
-                if (firestoreException == null && error is CancellationException) throw error
-                val rootError = firestoreException ?: error
-                Log.w(TAG, "Error observing action logs", rootError)
-                emit(FirestoreUiState.Error(rootError.message ?: "Failed to sync action logs"))
-            }
-            .stateIn(
-                scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(5_000L),
-                initialValue = FirestoreUiState.Loading,
-            )
-
     init {
         floatingMascotOverlay.startObserving(
             shouldManageWindow = { Settings.canDrawOverlays(appContext) },
         )
-
-        viewModelScope.launch {
-            userSettingsState.collect { state ->
-                when (state) {
-                    is FirestoreUiState.Success -> {
-                        val settings = state.data
-                        if (settings != null) {
-                            if (settings.preferredVoice in GeminiLiveClient.AVAILABLE_VOICES &&
-                                _sessionStatus.value is SessionStatus.Idle
-                            ) {
-                                _selectedVoice.value = settings.preferredVoice
-                            }
-                            if (settings.onboardingCompleted && !hasManuallyReplayedIntro) {
-                                prefs.edit().putBoolean(onboardingPrefKey, true).apply()
-                                _appStage.value = AppStage.HOME
-                            }
-                        } else {
-                            persistUserSettings()
-                        }
-                    }
-                    is FirestoreUiState.Error -> {
-                        _firestoreError.value = state.message
-                    }
-                    FirestoreUiState.Loading -> Unit
-                }
-            }
-        }
-
-        viewModelScope.launch {
-            persistedActionLogsState.collect { state ->
-                if (state is FirestoreUiState.Error) {
-                    _firestoreError.value = state.message
-                }
-            }
+        val savedVoice = prefs.getString("selected_voice", null)
+        if (savedVoice in GeminiLiveClient.AVAILABLE_VOICES) {
+            _selectedVoice.value = savedVoice!!
         }
     }
 
@@ -434,29 +353,10 @@ class VoiceAssistantViewModel(
         requestUserConfirmation = { check, toolName ->
             awaitUserConfirmation(check, toolName)
         },
-        onLogRecorded = { entry ->
-            viewModelScope.launch {
-                val result = firestoreRepository.recordActionLog(currentUserId, entry)
-                result.exceptionOrNull()?.let { err ->
-                    _firestoreError.value = err.localizedMessage ?: "Failed to sync action log."
-                }
-            }
-        },
+        onLogRecorded = { entry -> },
     )
 
-    val actionLogs: StateFlow<List<ActionLogEntry>> =
-        combine(actionExecutor.actionLogs, persistedActionLogsState) { localLogs, cloudState ->
-            val cloudLogs = (cloudState as? FirestoreUiState.Success)?.data
-                ?.map { it.toActionLogEntry() }
-                .orEmpty()
-            (localLogs + cloudLogs)
-                .distinctBy { it.id }
-                .take(40)
-        }.stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5_000L),
-            initialValue = emptyList(),
-        )
+    val actionLogs: StateFlow<List<ActionLogEntry>> = actionExecutor.actionLogs
 
     fun onPouchOpened() {
         _appStage.value = AppStage.MASCOT_INTRO
@@ -473,7 +373,6 @@ class VoiceAssistantViewModel(
             .putBoolean(onboardingPrefKey, true)
             .apply()
         _appStage.value = AppStage.HOME
-        persistUserSettings(onboardingCompletedOverride = true)
     }
 
     fun stepBackOnboarding() {
@@ -495,7 +394,7 @@ class VoiceAssistantViewModel(
 
     fun selectVoice(voiceName: String) {
         _selectedVoice.value = voiceName
-        persistUserSettings(voiceOverride = voiceName)
+        prefs.edit().putString("selected_voice", voiceName).apply()
     }
 
     fun dismissError() {
@@ -504,34 +403,10 @@ class VoiceAssistantViewModel(
         }
     }
 
-    fun dismissFirestoreError() {
-        _firestoreError.value = null
-    }
-
     suspend fun prepareForSignOut() {
         cleanupSessionResources()
         if (isScreenSharing.value) {
             runCatching { stopScreenShareService() }
-        }
-    }
-
-    private fun persistUserSettings(
-        voiceOverride: String? = null,
-        onboardingCompletedOverride: Boolean? = null,
-    ) {
-        val voiceToSave = voiceOverride ?: _selectedVoice.value
-        val onboardingDone = onboardingCompletedOverride
-            ?: prefs.getBoolean(onboardingPrefKey, prefs.getBoolean(KEY_ONBOARDING_DONE, false))
-        viewModelScope.launch {
-            val result = firestoreRepository.saveUserSettings(
-                userId = currentUserId,
-                displayName = userDisplayName,
-                preferredVoice = voiceToSave,
-                onboardingCompleted = onboardingDone,
-            )
-            result.exceptionOrNull()?.let { err ->
-                _firestoreError.value = err.localizedMessage ?: "Failed to save settings to cloud."
-            }
         }
     }
 
@@ -643,12 +518,6 @@ class VoiceAssistantViewModel(
                 startAutoStopTimer()
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: FirebaseConfigurationException) {
-                Log.e(TAG, "Firebase is not configured for Gemini Live session", e)
-                cleanupSessionResources()
-                _sessionStatus.value = SessionStatus.Error(
-                    e.message ?: "Firebase configuration is missing. Verify google-services.json."
-                )
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to start Gemini Live session", e)
                 cleanupSessionResources()
