@@ -1,0 +1,6 @@
+{
+  "name": "VoicePilot",
+  "description": "Hands-free Android voice assistant powered by Gemini Live API with screen sharing and safety controls.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
