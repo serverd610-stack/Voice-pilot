@@ -10,9 +10,15 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -193,18 +199,29 @@ fun GuidedSetupScreen(
                     SetupStep.entries.forEach { step ->
                         val active = step.index == currentStepIndex
                         val completed = step.index < currentStepIndex
+                        val pillWidth by animateDpAsState(
+                            targetValue = if (active) 34.dp else 12.dp,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                stiffness = Spring.StiffnessMedium,
+                            ),
+                            label = "setup_pill_width_${step.name}",
+                        )
+                        val pillColor by animateColorAsState(
+                            targetValue = when {
+                                active -> Color(0xFF38BDF8)
+                                completed -> Color(0xFF34D399)
+                                else -> Color(0xFF1E293B)
+                            },
+                            animationSpec = tween(280),
+                            label = "setup_pill_color_${step.name}",
+                        )
                         Box(
                             modifier = Modifier
                                 .height(6.dp)
-                                .width(if (active) 32.dp else 12.dp)
+                                .width(pillWidth)
                                 .clip(CircleShape)
-                                .background(
-                                    when {
-                                        active -> Color(0xFF38BDF8)
-                                        completed -> Color(0xFF2563EB)
-                                        else -> Color(0xFF1E293B)
-                                    }
-                                ),
+                                .background(pillColor),
                         )
                     }
                 }
@@ -310,14 +327,28 @@ fun GuidedSetupScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
+                            val badgeBg by animateColorAsState(
+                                targetValue = if (spec.granted) Color(0xFF063B2C) else Color(0xFF0B2B4B),
+                                animationSpec = tween(300),
+                                label = "setup_badge_bg",
+                            )
+                            val badgeTint by animateColorAsState(
+                                targetValue = if (spec.granted) Color(0xFF34D399) else Color(0xFF38BDF8),
+                                animationSpec = tween(300),
+                                label = "setup_badge_tint",
+                            )
                             Surface(
-                                color = Color(0xFF0B2B4B),
+                                color = badgeBg,
                                 shape = CircleShape,
+                                border = androidx.compose.foundation.BorderStroke(
+                                    1.dp,
+                                    badgeTint.copy(alpha = 0.45f),
+                                ),
                             ) {
                                 Icon(
                                     imageVector = spec.icon,
                                     contentDescription = null,
-                                    tint = Color(0xFF38BDF8),
+                                    tint = badgeTint,
                                     modifier = Modifier
                                         .padding(14.dp)
                                         .size(28.dp),
@@ -340,11 +371,16 @@ fun GuidedSetupScreen(
                                 textAlign = TextAlign.Center,
                             )
 
-                            if (spec.granted) {
-                                Text(
-                                    text = "Enabled",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = Color(0xFF34D399),
+                            AnimatedVisibility(
+                                visible = spec.granted,
+                                enter = fadeIn(tween(220)) +
+                                    scaleIn(initialScale = 0.85f, animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy)),
+                            ) {
+                                GlowingStatusPill(
+                                    label = "Enabled",
+                                    accentColor = Color(0xFF34D399),
+                                    isPulsing = true,
+                                    pulseDurationMs = 1500,
                                 )
                             }
                         }

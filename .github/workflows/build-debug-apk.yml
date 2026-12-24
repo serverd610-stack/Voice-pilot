@@ -171,7 +171,12 @@ jobs:
             exit 1
           fi
 
-          BUILD_TOOLS_DIR="$ANDROID_SDK_ROOT/build-tools/37.0.0"
+          SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          if [ -z "$SDK_DIR" ]; then
+            echo "ERROR: Neither ANDROID_SDK_ROOT nor ANDROID_HOME is set."
+            exit 1
+          fi
+          BUILD_TOOLS_DIR="$SDK_DIR/build-tools/37.0.0"
           AAPT2="$BUILD_TOOLS_DIR/aapt2"
           APKSIGNER="$BUILD_TOOLS_DIR/apksigner"
           ZIPALIGN="$BUILD_TOOLS_DIR/zipalign"

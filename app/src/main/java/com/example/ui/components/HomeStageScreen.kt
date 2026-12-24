@@ -1,7 +1,9 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -12,11 +14,17 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -78,9 +86,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -163,10 +174,36 @@ fun HomeStageScreen(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (isConnecting) 1100 else 2400, easing = LinearEasing),
+            animation = tween(durationMillis = if (isConnecting) 1150 else 2400, easing = LinearEasing),
             repeatMode = RepeatMode.Restart,
         ),
         label = "ring_pulse",
+    )
+    val sweepAngle by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "orb_sweep_angle",
+    )
+    val glowBreath by infinite.animateFloat(
+        initialValue = 0.85f,
+        targetValue = 1.15f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2000, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "orb_glow_breath",
+    )
+
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed) 0.94f else 1f,
+        animationSpec = spring(dampingRatio = 0.55f, stiffness = 500f),
+        label = "button_press_scale",
     )
     val targetButtonScale = 1f + (if (isActive) combinedLevel * 0.08f else 0f)
     val buttonScale by animateFloatAsState(
@@ -183,6 +220,33 @@ fun HomeStageScreen(
         isActive -> MascotMood.LISTENING
         else -> MascotMood.IDLE
     }
+
+    val statusIndicatorColor by animateColorAsState(
+        targetValue = when {
+            isBankingForeground -> Color(0xFFFBBF24)
+            isActive && isMuted -> Color(0xFFFBBF24)
+            isActive && overlayStatusMode == OverlayStatusMode.WORKING -> Color(0xFF60A5FA)
+            isActive && speakerLevel > 0.14f -> Color(0xFF38BDF8)
+            isActive -> Color(0xFF34D399)
+            isConnecting -> Color(0xFF60A5FA)
+            else -> Color(0xFF38BDF8)
+        },
+        animationSpec = tween(320),
+        label = "status_indicator_color",
+    )
+
+    val statusLabel = when {
+        isConnecting -> stringResource(R.string.status_short_connecting)
+        isBankingForeground -> "Banking App Protected"
+        isMuted -> stringResource(R.string.status_muted)
+        else -> overlayStatusMode.label
+    }
+
+    val timerColor by animateColorAsState(
+        targetValue = if (remainingSeconds <= 60) Color(0xFFFCA5A5) else Color(0xFF94A3B8),
+        animationSpec = tween(300),
+        label = "timer_color",
+    )
 
     Box(
         modifier = modifier
@@ -205,19 +269,34 @@ fun HomeStageScreen(
                     style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                     color = Color.White,
                 )
-                if (isActive || isConnecting) {
+                AnimatedVisibility(
+                    visible = isActive || isConnecting,
+                    enter = fadeIn(tween(240)) + slideInVertically(tween(240)) { -it / 2 },
+                    exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { -it / 2 },
+                ) {
                     val m = remainingSeconds / 60
                     val s = remainingSeconds % 60
-                    Text(
-                        text = buildString {
-                            append("%02d:%02d".format(m, s))
-                            if (isScreenSharing) append(" • Screen shared")
-                            if (isMuted) append(" • Muted")
-                        },
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (remainingSeconds <= 60) Color(0xFFFCA5A5) else Color(0xFF94A3B8),
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                         modifier = Modifier.testTag("session_timer_badge"),
-                    )
+                    ) {
+                        GlowingStatusDot(
+                            color = if (remainingSeconds <= 60) Color(0xFFEF4444) else statusIndicatorColor,
+                            isPulsing = true,
+                            dotSize = 12.dp,
+                            pulseDurationMs = if (remainingSeconds <= 60) 650 else 1300,
+                        )
+                        Text(
+                            text = buildString {
+                                append("%02d:%02d".format(m, s))
+                                if (isScreenSharing) append(" • Screen shared")
+                                if (isMuted) append(" • Muted")
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = timerColor,
+                        )
+                    }
                 }
             }
 
@@ -310,46 +389,78 @@ fun HomeStageScreen(
             verticalArrangement = Arrangement.Center,
         ) {
             Box(
-                modifier = Modifier.size(290.dp),
+                modifier = Modifier.size(296.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val center = Offset(size.width / 2f, size.height / 2f)
                     val maxR = size.minDimension / 2f
 
+                    // Breathing radial aura behind the orb
+                    val auraRadius = (maxR * glowBreath).coerceAtMost(maxR)
                     drawCircle(
                         brush = Brush.radialGradient(
                             colors = listOf(
-                                auraColor.copy(alpha = 0.42f + combinedLevel * 0.2f),
-                                coreColor.copy(alpha = 0.22f),
+                                auraColor.copy(alpha = (0.46f + combinedLevel * 0.24f).coerceAtMost(0.8f)),
+                                coreColor.copy(alpha = 0.24f),
                                 Color.Transparent,
                             ),
                             center = center,
-                            radius = maxR,
+                            radius = auraRadius,
                         ),
-                        radius = maxR,
+                        radius = auraRadius,
                         center = center,
                     )
 
-                    val ringRadius = maxR * (0.64f + 0.34f * pulse)
-                    val ringAlpha = (1f - pulse) * (if (isActive || isConnecting) 0.55f else 0.30f)
-                    drawCircle(
-                        color = auraColor.copy(alpha = ringAlpha),
-                        radius = ringRadius,
-                        center = center,
-                        style = Stroke(width = 2.dp.toPx()),
-                    )
+                    // Dual staggered sonar pulse rings
+                    val ringStroke = (if (isActive || isConnecting) 2.2f else 1.6f).dp.toPx()
+                    listOf(pulse, (pulse + 0.5f) % 1f).forEach { phase ->
+                        val ringRadius = maxR * (0.64f + 0.35f * phase)
+                        val ringAlpha = (1f - phase) * (if (isActive || isConnecting) 0.58f else 0.26f)
+                        drawCircle(
+                            color = auraColor.copy(alpha = ringAlpha),
+                            radius = ringRadius,
+                            center = center,
+                            style = Stroke(width = ringStroke),
+                        )
+                    }
+
+                    // Sweeping luminous arc during Connecting or Working
+                    if (isConnecting || (isActive && overlayStatusMode == OverlayStatusMode.WORKING)) {
+                        val arcR = maxR * 0.78f
+                        val arcSize = Size(arcR * 2f, arcR * 2f)
+                        val topLeft = Offset(center.x - arcR, center.y - arcR)
+                        drawArc(
+                            color = auraColor.copy(alpha = 0.85f),
+                            startAngle = sweepAngle,
+                            sweepAngle = 72f,
+                            useCenter = false,
+                            topLeft = topLeft,
+                            size = arcSize,
+                            style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round),
+                        )
+                    }
                 }
 
-                val buttonSize = (212f * buttonScale).dp
-                val interactionSource = remember { MutableInteractionSource() }
+                val buttonLabel = when {
+                    isStopping -> "Stopping…"
+                    isActive -> stringResource(R.string.action_stop)
+                    isConnecting -> stringResource(R.string.status_short_connecting)
+                    else -> stringResource(R.string.action_start)
+                }
+
                 Surface(
                     shape = CircleShape,
                     color = coreColor,
-                    shadowElevation = 18.dp,
-                    border = BorderStroke(2.dp, auraColor.copy(alpha = 0.75f)),
+                    shadowElevation = if (isActive) 24.dp else 18.dp,
+                    border = BorderStroke(2.dp, auraColor.copy(alpha = if (isActive) 0.9f else 0.72f)),
                     modifier = Modifier
-                        .size(buttonSize)
+                        .size(212.dp)
+                        .graphicsLayer {
+                            val combined = buttonScale * pressScale
+                            scaleX = combined
+                            scaleY = combined
+                        }
                         .clip(CircleShape)
                         .clickable(
                             interactionSource = interactionSource,
@@ -371,7 +482,7 @@ fun HomeStageScreen(
                             .background(
                                 Brush.radialGradient(
                                     colors = listOf(
-                                        auraColor.copy(alpha = 0.45f),
+                                        auraColor.copy(alpha = 0.45f + combinedLevel * 0.16f),
                                         coreColor,
                                     ),
                                 )
@@ -388,19 +499,23 @@ fun HomeStageScreen(
                                 audioLevel = combinedLevel,
                             )
                             Spacer(modifier = Modifier.height(8.dp))
-                            Text(
-                                text = when {
-                                    isStopping -> "Stopping…"
-                                    isActive -> stringResource(R.string.action_stop)
-                                    isConnecting -> stringResource(R.string.status_short_connecting)
-                                    else -> stringResource(R.string.action_start)
+                            AnimatedContent(
+                                targetState = buttonLabel,
+                                transitionSpec = {
+                                    (fadeIn(tween(200)) + scaleIn(initialScale = 0.9f, animationSpec = tween(200))) togetherWith
+                                        (fadeOut(tween(150)) + scaleOut(targetScale = 0.9f, animationSpec = tween(150)))
                                 },
-                                style = MaterialTheme.typography.titleLarge.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = if (isConnecting) 19.sp else 22.sp,
-                                ),
-                                color = Color.White,
-                            )
+                                label = "main_button_label",
+                            ) { text ->
+                                Text(
+                                    text = text,
+                                    style = MaterialTheme.typography.titleLarge.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = if (isConnecting) 19.sp else 22.sp,
+                                    ),
+                                    color = Color.White,
+                                )
+                            }
                         }
                     }
                 }
@@ -409,75 +524,79 @@ fun HomeStageScreen(
             Spacer(modifier = Modifier.height(14.dp))
 
             AnimatedVisibility(
-                visible = isActive,
-                enter = fadeIn(tween(260)),
-                exit = fadeOut(tween(200)),
+                visible = isActive || isConnecting,
+                enter = fadeIn(tween(260)) + slideInVertically(tween(260)) { it / 3 },
+                exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { it / 3 },
             ) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Surface(
-                        color = Color(0xFF0E1420),
-                        shape = RoundedCornerShape(50),
-                        border = BorderStroke(1.dp, Color(0xFF1E293B)),
-                    ) {
-                        Text(
-                            text = when {
-                                isBankingForeground -> "Banking App Protected"
-                                isMuted -> stringResource(R.string.status_muted)
-                                else -> overlayStatusMode.label
-                            },
-                            style = MaterialTheme.typography.labelLarge,
-                            color = Color(0xFFE2E8F0),
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp),
-                        )
-                    }
+                    GlowingStatusPill(
+                        label = statusLabel,
+                        accentColor = statusIndicatorColor,
+                        isPulsing = !isMuted && !isBankingForeground,
+                        pulseDurationMs = if (isConnecting) 850 else 1350,
+                    )
 
-                    OutlinedButton(
-                        onClick = onGoToHomeScreen,
-                        shape = RoundedCornerShape(50),
-                        border = BorderStroke(1.dp, Color(0xFF334155)),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("go_home_screen_button"),
+                    AnimatedVisibility(
+                        visible = isActive,
+                        enter = fadeIn(tween(240)) + scaleIn(initialScale = 0.92f, animationSpec = tween(240)),
+                        exit = fadeOut(tween(180)) + scaleOut(targetScale = 0.92f, animationSpec = tween(180)),
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Home,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.size(8.dp))
-                        Text(stringResource(R.string.go_home_hint))
+                        OutlinedButton(
+                            onClick = onGoToHomeScreen,
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, Color(0xFF334155)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("go_home_screen_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Home,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.size(8.dp))
+                            Text(stringResource(R.string.go_home_hint))
+                        }
                     }
                 }
             }
 
-            if (status is SessionStatus.Error) {
-                Spacer(modifier = Modifier.height(12.dp))
-                Surface(
-                    color = Color(0xFF2B0A10),
-                    shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.dp, Color(0xFF7F1D1D)),
-                    modifier = Modifier.widthIn(max = 360.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = status.message,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFFFEE2E2),
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(
-                            onClick = onDismissError,
-                            modifier = Modifier.heightIn(min = 48.dp),
+            AnimatedVisibility(
+                visible = status is SessionStatus.Error,
+                enter = fadeIn(tween(240)) + slideInVertically(tween(240)) { it / 3 },
+                exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { it / 3 },
+            ) {
+                if (status is SessionStatus.Error) {
+                    Column {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Surface(
+                            color = Color(0xFF2B0A10),
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, Color(0xFF7F1D1D)),
+                            modifier = Modifier.widthIn(max = 360.dp),
                         ) {
-                            Text("Dismiss", color = Color(0xFFFCA5A5))
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = status.message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color(0xFFFEE2E2),
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(
+                                    onClick = onDismissError,
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) {
+                                    Text("Dismiss", color = Color(0xFFFCA5A5))
+                                }
+                            }
                         }
                     }
                 }
@@ -487,15 +606,22 @@ fun HomeStageScreen(
         val latestSpeech = transcripts.lastOrNull()
         AnimatedVisibility(
             visible = latestSpeech != null && (isActive || transcripts.isNotEmpty()),
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = fadeIn(tween(260)) + slideInVertically(tween(260)) { it / 2 },
+            exit = fadeOut(tween(200)),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(horizontal = 24.dp, vertical = 22.dp),
         ) {
-            if (latestSpeech != null) {
+            AnimatedContent(
+                targetState = latestSpeech?.text.orEmpty(),
+                transitionSpec = {
+                    (fadeIn(tween(240)) + slideInVertically(tween(240)) { it / 3 }) togetherWith
+                        (fadeOut(tween(160)) + slideOutVertically(tween(160)) { -it / 3 })
+                },
+                label = "transcript_line",
+            ) { line ->
                 Text(
-                    text = latestSpeech.text,
+                    text = line,
                     style = MaterialTheme.typography.bodyMedium,
                     color = Color(0xFF94A3B8),
                     maxLines = 2,

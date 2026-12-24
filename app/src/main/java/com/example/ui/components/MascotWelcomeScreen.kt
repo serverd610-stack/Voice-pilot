@@ -1,9 +1,19 @@
 package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.scaleIn
 import androidx.compose.animation.slideInVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,9 +38,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.foundation.layout.size
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -53,6 +66,22 @@ fun MascotWelcomeScreen(
         }
     }
 
+    val infinite = rememberInfiniteTransition(label = "welcome_glow")
+    val glowPulse by infinite.animateFloat(
+        initialValue = 0.72f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2200, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "welcome_glow_pulse",
+    )
+    val glowAlpha by animateFloatAsState(
+        targetValue = if (showGreeting) 0.36f else 0.14f,
+        animationSpec = tween(durationMillis = 600),
+        label = "welcome_glow_alpha",
+    )
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -66,18 +95,38 @@ fun MascotWelcomeScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
-            PilotMascot(
-                size = 136.dp,
-                mood = MascotMood.IDLE,
-                dropAndBounce = true,
-                onLandingComplete = { showGreeting = true },
-            )
+            Box(contentAlignment = Alignment.Center) {
+                Canvas(modifier = Modifier.size(220.dp)) {
+                    val center = Offset(size.width / 2f, size.height / 2f)
+                    val radius = (size.minDimension / 2f) * glowPulse
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                Color(0xFF38BDF8).copy(alpha = glowAlpha),
+                                Color(0xFF2563EB).copy(alpha = glowAlpha * 0.4f),
+                                Color.Transparent,
+                            ),
+                            center = center,
+                            radius = radius,
+                        ),
+                        radius = radius,
+                        center = center,
+                    )
+                }
+                PilotMascot(
+                    size = 136.dp,
+                    mood = if (showGreeting) MascotMood.LISTENING else MascotMood.IDLE,
+                    dropAndBounce = true,
+                    onLandingComplete = { showGreeting = true },
+                )
+            }
 
             Spacer(modifier = Modifier.height(28.dp))
 
             AnimatedVisibility(
                 visible = showGreeting,
-                enter = fadeIn(tween(520)) + slideInVertically(tween(520)) { it / 4 },
+                enter = fadeIn(tween(420)) +
+                    slideInVertically(spring(dampingRatio = Spring.DampingRatioLowBouncy)) { it / 3 },
             ) {
                 Text(
                     text = stringResource(R.string.mascot_intro_title),
@@ -96,7 +145,9 @@ fun MascotWelcomeScreen(
 
             AnimatedVisibility(
                 visible = showNextButton,
-                enter = fadeIn(tween(420)) + slideInVertically(tween(420)) { it / 3 },
+                enter = fadeIn(tween(320)) +
+                    scaleIn(initialScale = 0.88f, animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy)) +
+                    slideInVertically(tween(320)) { it / 3 },
             ) {
                 Button(
                     onClick = onNext,
